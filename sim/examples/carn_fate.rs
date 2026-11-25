@@ -7,11 +7,13 @@
 //! - 繁殖できた（成熟・蓄え十分・休み明け・妊娠していない）時間と、そのうち繁殖相手を探せる距離に成熟した仲間がいた割合
 //! - 交配を試みた回数と、相性で失敗した回数。産んだ子の数
 //! - 襲った回数・仕留めた数、最も近い仲間までの距離
+//! - 子育て: 親は、自分の幼い子が生きていた時間・そのうち与えられる距離（feed_range × 大きさ）にいた時間・与えた回数。
+//!   幼い子は、親が与えられる距離にいた時間
 //!
 //! 使い方:
 //!   cargo run --release --example carn_fate --manifest-path sim/Cargo.toml -- world.lifesim [tick 数（既定 6000）] [x y]
 
-use sim::world::{CARNIVORE, World, torus_delta};
+use sim::world::{CARNIVORE, World, state, torus_delta};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default, Clone)]
@@ -29,6 +31,11 @@ struct Fate {
     hunts: u32,
     kills: u32,
     death: Option<(u8, u32)>, // (死因, 年齢)
+    kid_alive: u32,  // 自分の幼い子が生きていた tick
+    kid_near: u32,   // そのうち与えられる距離にいた tick
+    fed: u32,        // 与えた tick
+    young: u32,      // 自分が幼かった tick
+    parent_near: u32, // そのうち親が与えられる距離にいた tick
 }
 
 const CAUSES: [&str; 8] = ["?", "餓死", "老衰", "食べられた", "狩りの反撃", "病気", "敵との争い", "仲間との争い"];
@@ -80,8 +87,34 @@ fn main() {
                 }
             }
         }
+        // 親の id → 幼い子の添字
+        let mut kids_of: HashMap<u32, Vec<usize>> = HashMap::new();
+        let index: HashMap<u32, usize> = c.iter().map(|&i| (w.id[i], i)).collect();
+        for &i in &c {
+            if w.growth[i] < 1.0 {
+                for p in w.parents[i] {
+                    kids_of.entry(p).or_default().push(i);
+                }
+            }
+        }
+        let dist = |w: &World, i: usize, j: usize| {
+            let (dx, dy) = (torus_delta(w.xs[j] - w.xs[i], w.width), torus_delta(w.ys[j] - w.ys[i], w.height));
+            (dx * dx + dy * dy).sqrt()
+        };
         for &i in &c {
             let Some(f) = fates.get_mut(&w.id[i]) else { continue };
+            let reach = w.params.feed_range * w.traits[i].size;
+            if let Some(ks) = kids_of.get(&w.id[i]) {
+                f.kid_alive += 1;
+                f.kid_near += ks.iter().any(|&j| dist(&w, i, j) < reach) as u32;
+            }
+            if w.growth[i] < 1.0 {
+                f.young += 1;
+                f.parent_near += w.parents[i]
+                    .iter()
+                    .filter_map(|p| index.get(p))
+                    .any(|&j| dist(&w, j, i) < w.params.feed_range * w.traits[j].size) as u32;
+            }
             let (x, y) = (w.xs[i], w.ys[i]);
             let mut nearest = f32::MAX;
             let mut mate_near = false;
@@ -112,6 +145,11 @@ fn main() {
         w.step();
         // この tick に死んだ個体の死因。同じ tick に違う死因で複数死んだら決められない（?）
         let now: HashSet<u32> = carns(&w).iter().map(|&i| w.id[i]).collect();
+        for i in carns(&w) {
+            if w.state[i] == state::FEED && let Some(f) = fates.get_mut(&w.id[i]) {
+                f.fed += 1;
+            }
+        }
         let dead: Vec<(u32, u32)> = alive_before.into_iter().filter(|(id, _)| !now.contains(id)).collect();
         let d = w.census.deaths[CARNIVORE as usize];
         let causes: Vec<u8> = (1..8).filter(|&k| d[k] > deaths0[k]).map(|k| k as u8).collect();
@@ -172,6 +210,16 @@ fn main() {
             sum(&|f| f.kills as f32),
             sum(&|f| f.kills as f32) / sum(&|f| f.ticks as f32).max(1.0) * 1000.0,
             sum(&|f| f.near_sum) / sum(&|f| f.ticks as f32).max(1.0)
+        );
+        let kid = sum(&|f| f.kid_alive as f32);
+        println!(
+            "  子育て: 幼い子が生きていた {:.0} tick のうち与えられる距離にいた {:.1}%、与えた {:.0} tick（{:.2}%）。幼かった {:.0} tick のうち親が与えられる距離にいた {:.1}%",
+            kid,
+            sum(&|f| f.kid_near as f32) / kid.max(1.0) * 100.0,
+            sum(&|f| f.fed as f32),
+            sum(&|f| f.fed as f32) / kid.max(1.0) * 100.0,
+            sum(&|f| f.young as f32),
+            sum(&|f| f.parent_near as f32) / sum(&|f| f.young as f32).max(1.0) * 100.0
         );
     }
 }
