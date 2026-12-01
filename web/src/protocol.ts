@@ -353,6 +353,13 @@ export const INSPECT = {
   nestDistance: 64,
   /** 体力（0〜1） */
   stamina: 65,
+  /** 学習の速さと、報酬の重み（食べた・けが・子に与えた・身ごもった）、学んだずれの大きさ（全要素の絶対値の最大） */
+  learnRate: 66,
+  rewardAte: 67,
+  rewardHurt: 68,
+  rewardFed: 69,
+  rewardMated: 70,
+  learnDrift: 71,
 } as const;
 
 export const HERBIVORE = 0;

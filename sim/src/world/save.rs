@@ -20,15 +20,15 @@ use crate::genome::{H1, H2, N_OUT, N_TRAITS};
 /// ファイルの先頭の印
 const MAGIC: &[u8; 8] = b"LSIMWRLD";
 /// 形式の番号。保存する中身の並びを変えたら上げる
-pub const FORMAT_VERSION: u32 = 13;
-/// 読み込める最も古い形式の番号（形式 12 まではホルモンがなく、遺伝子の並びが違うので読めない）
-const OLDEST_FORMAT: u32 = 13;
+pub const FORMAT_VERSION: u32 = 14;
+/// 読み込める最も古い形式の番号（形式 13 までは学習がなく、遺伝子の並びが違うので読めない）
+const OLDEST_FORMAT: u32 = 14;
 /// 死因の数（Census の配列の長さ）
 const N_CAUSES: usize = 8;
 
-/// 遺伝子: 0 でない値の位置のビット列と、その値
+/// 遺伝子（と、0 の多いほかの配列）: 0 でない値の位置のビット列と、その値
 fn write_genome(w: &mut Writer, g: &[f32]) {
-    let mut bits = vec![0u8; GENOME_LEN.div_ceil(8)];
+    let mut bits = vec![0u8; g.len().div_ceil(8)];
     for (k, v) in g.iter().enumerate() {
         if v.to_bits() != 0 {
             bits[k / 8] |= 1 << (k % 8);
@@ -42,8 +42,32 @@ fn write_genome(w: &mut Writer, g: &[f32]) {
     }
 }
 
+/// 学習の状態: 報酬の基準値、受け取った報酬、学んだずれとトレース（0 が多いので遺伝子と同じ書き方）
+fn write_learn(w: &mut Writer, l: &Learn) {
+    w.f32(l.baseline);
+    for &v in &l.reward {
+        w.f32(v);
+    }
+    let flat: Vec<f32> = l.drift.iter().chain(l.trace.iter()).flatten().copied().collect();
+    write_genome(w, &flat);
+}
+
+fn read_learn(r: &mut Reader) -> Result<Learn, String> {
+    let mut l = Learn { baseline: r.f32()?, ..Learn::default() };
+    for v in &mut l.reward {
+        *v = r.f32()?;
+    }
+    let cols = genome::LEARN_COLS;
+    let mut flat = vec![0.0f32; 2 * genome::N_LEARNED * cols];
+    read_genome(r, &mut flat)?;
+    for (o, row) in l.drift.iter_mut().chain(l.trace.iter_mut()).enumerate() {
+        row.copy_from_slice(&flat[o * cols..(o + 1) * cols]);
+    }
+    Ok(l)
+}
+
 fn read_genome(r: &mut Reader, genome: &mut [f32]) -> Result<(), String> {
-    let bits = r.take(GENOME_LEN.div_ceil(8))?.to_vec();
+    let bits = r.take(genome.len().div_ceil(8))?.to_vec();
     for (k, v) in genome.iter_mut().enumerate() {
         *v = if bits[k / 8] & (1 << (k % 8)) != 0 { r.f32()? } else { 0.0 };
     }
@@ -254,6 +278,7 @@ impl World {
             for &e in &self.events[i] {
                 w.f32(e);
             }
+            write_learn(&mut w, &self.learn[i]);
             w.f32(self.den[i].0);
             w.f32(self.den[i].1);
             w.u64(self.den_until[i]);
@@ -406,6 +431,7 @@ impl World {
             for e in &mut events {
                 *e = r.f32()?;
             }
+            let learn = read_learn(&mut r)?;
             let den = (r.f32()?, r.f32()?);
             let den_until = r.u64()?;
             if home != NO_HOME && home as usize >= cells {
@@ -453,6 +479,7 @@ impl World {
             world.stamina.push(stamina);
             world.hormone.push(hormone);
             world.events.push(events);
+            world.learn.push(learn);
             world.den.push(den);
             world.den_until.push(den_until);
             world.gest_due.push(gest_due);
@@ -605,6 +632,7 @@ mod tests {
     fn 保存して読み込んだ世界は保存しなかった場合と同じ歴史をたどる() {
         let mut p = params();
         p.hormones = 1.0;
+        p.learning = 1.0;
         let mut a = World::new(11, p);
         crate::world::tests::give_hormones(&mut a);
         for _ in 0..157 {
@@ -631,6 +659,10 @@ mod tests {
         assert_eq!(a.stamina, b.stamina);
         assert_eq!(a.hormone, b.hormone);
         assert_eq!(a.events, b.events);
+        for (x, y) in a.learn.iter().zip(&b.learn) {
+            assert_eq!((x.drift, x.trace, x.baseline, x.reward), (y.drift, y.trace, y.baseline, y.reward));
+        }
+        assert!(a.learn.iter().any(|l| l.drift_max() > 0.0), "学んでいる");
         assert_eq!(a.den, b.den);
         assert_eq!(a.den_until, b.den_until);
         assert_eq!(a.gest_due, b.gest_due);

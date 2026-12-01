@@ -136,6 +136,7 @@ export class Inspector {
           <dt title="一度に産む子の数。子に渡すエネルギーを等分するので、多く産むほど 1 体は小さく生まれる">一度に産む数</dt><dd data-k="litter">–</dd>
           <dt title="覚えた食べ物の場所の良さが 1/e に薄れるまでの時間。長いほど維持費がかかる。覚えた場所の方向を脳が使うかどうかは進化しだい">記憶の長さ</dt><dd data-k="memory">–</dd>
           <dt title="全力で走れる余力。巡航の速さ（最高速度の 7 割）を超えて走ると減り、それより遅ければ戻る。2 割を切ると速さの上限が巡航の速さまで下がっていく">体力</dt><dd data-k="stamina">–</dd>
+          <dt title="一生のあいだの学習（設定の learning が 1 のときだけ学ぶ）。速さが大きいほど早く学ぶが維持費がかかる。報酬の重みは、食べた・けが・子に与えた・身ごもったことをどれだけ快（正）や不快（負）と感じるか。ずれは学んで遺伝子の重みに足した量の最大">学習</dt><dd data-k="learn">–</dd>
           <dt title="覚えている巣までの距離と、今いるマスの巣の出来の良さ。巣は茂みと枝で作り、中では体温を保ちやすく見つかりにくい。巣へ戻るかどうかは進化しだい">巣</dt><dd data-k="nest">–</dd>
           <dt title="使っている中間ニューロンの数（1 層目は最大 16、2 層目は最大 16）。多いほど複雑な判断ができるが、維持費がかかる">脳</dt><dd data-k="brain">–</dd>
           <dt title="肉食は、自分の大きさに対してこの範囲の大きさの獲物だけを狙う">好みの獲物</dt><dd data-k="preyRange">–</dd>
@@ -376,6 +377,14 @@ export class Inspector {
     }
     const stamina = v[INSPECT.stamina];
     this.el.stamina.textContent = stamina === undefined ? '–' : `${Math.round(stamina * 100)}%`;
+    const learnRate = v[INSPECT.learnRate];
+    if (learnRate === undefined) {
+      this.el.learn.textContent = '–';
+    } else {
+      const w = (k: number) => v[k].toFixed(1);
+      const weights = `食べた ${w(INSPECT.rewardAte)}・けが ${w(INSPECT.rewardHurt)}・与えた ${w(INSPECT.rewardFed)}・身ごもった ${w(INSPECT.rewardMated)}`;
+      this.el.learn.textContent = `速さ ${learnRate.toPrecision(2)}、ずれ ${v[INSPECT.learnDrift].toFixed(2)}（${weights}）`;
+    }
     const nestDist = v[INSPECT.nestDistance];
     if (nestDist === undefined) {
       this.el.nest.textContent = '–';

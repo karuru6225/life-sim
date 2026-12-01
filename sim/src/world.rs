@@ -14,6 +14,7 @@
 //! 出入りはすべて Ledger（帳簿）に記録し、テストで帳尻が合うことを確かめる。
 
 use crate::genome::{self, GENOME_LEN, Mutation, N_IN, Traits, softsign};
+use crate::learn::{self, Learn};
 use crate::grid::Grid;
 use crate::params::Params;
 use crate::plants::{LAYERS, PlantField};
@@ -383,6 +384,9 @@ struct Plan {
     call_dir: (f32, f32),
     /// 更新後の「仲間を最後に見てからの tick 数」（行動の段階で書き込む）
     alone: u16,
+    /// 中間ニューロンの出力と、学ぶ出力に足したゆらぎ（学習の段で使う。学習しないときゆらぎは 0）
+    hidden: [f32; genome::N_HIDDEN],
+    xi: [f32; genome::N_LEARNED],
 }
 
 /// 個体の生涯の記録（観察用）
@@ -498,6 +502,8 @@ pub struct World {
     pub hormone: Vec<[f32; genome::N_HORMONES]>,
     /// 前にホルモンを更新してから起きたできごと（genome::EV_* ごとの量。行動のあいだに足し、更新で 0 に戻す）
     pub events: Vec<[f32; genome::N_EVENTS]>,
+    /// 一生のあいだの学習の状態（学んだずれ・トレース・報酬の基準値・受け取った報酬）
+    pub learn: Vec<Learn>,
     /// 最後に子を産んだ場所と、それを覚えている最後の tick（子が育つまで。0 なら覚えていない）
     pub den: Vec<(f32, f32)>,
     pub den_until: Vec<u64>,
@@ -538,6 +544,8 @@ pub struct World {
     motion: Vec<f32>,
     /// この tick の判断で天敵が見えていたか（草食）。狩りの集計と、次の tick の警報に使う
     noticed: Vec<bool>,
+    /// 学習の段で、個体の番号から判断（plans）の番号を引く作業用
+    plan_slot: Vec<u32>,
     /// 呼び声の場: 成熟した個体の繁殖シグナルを、種類ごとに粗いマス目（call_cell 四方）に足し合わせたもの
     calls: [Vec<f32>; 2],
     /// 遠くの景色の区画ごとの草食の数（肉食が遠くの獲物を探すのに使う。carn_far_view が 0 なら空。毎 tick 作り直す）
@@ -587,6 +595,7 @@ impl World {
             let mut g = genome::initial(kind == HERBIVORE, size, speed, vision, 0.0);
             g[genome::G_FOV] = fov.to_radians();
             g[genome::G_MEMORY] = p.memory_initial;
+            genome::set_learning(&mut g, p.learn_initial_rate, p.learn_initial_noise);
             g[genome::G_LITTER] = litter;
             genome::add_kin_wiring(&mut g, &mut world.rng);
             if p.memory_wiring != 0.0 {
@@ -732,6 +741,7 @@ impl World {
             vel: Vec::new(),
             stamina: Vec::new(),
             hormone: Vec::new(),
+            learn: Vec::new(),
             events: Vec::new(),
             den: Vec::new(),
             den_until: Vec::new(),
@@ -766,6 +776,7 @@ impl World {
             conceal: Vec::new(),
             motion: Vec::new(),
             noticed: Vec::new(),
+            plan_slot: Vec::new(),
             calls: [Vec::new(), Vec::new()],
             prey_map: Vec::new(),
             call_cols: 0,
@@ -848,6 +859,7 @@ impl World {
         self.stamina.push(1.0);
         self.hormone.push([0.0; genome::N_HORMONES]);
         self.events.push([0.0; genome::N_EVENTS]);
+        self.learn.push(Learn::default());
         self.den.push((0.0, 0.0));
         self.den_until.push(0);
         self.gest_due.push(0);
@@ -981,9 +993,14 @@ impl World {
         if amount <= 0.0 {
             return false;
         }
+        // 与えた報酬は 与えた量 × 子の空腹度 ÷ 繁殖に必要な量。子は受け取った量を食べた報酬として受け取る
+        let child_hunger = (1.0 - self.energy[j] / self.energy_cap(j).max(1e-6)).clamp(0.0, 1.0);
         self.energy[i] -= amount;
         self.energy[j] += amount * eff;
         self.ledger.lost_metabolism += (amount * (1.0 - eff)) as f64;
+        let fed = amount * child_hunger / self.repro_threshold(i).max(1e-6);
+        self.reward(i, genome::RW_FED, fed);
+        self.reward_food(j, amount * eff);
         let k = self.kind[i] as usize;
         self.census.feeds[k] += 1;
         self.census.fed[k] += (amount * eff) as f64;
@@ -1230,6 +1247,7 @@ impl World {
         // 腐った死体による病気と、奪い合いによるけが
         let (sick_chance, sick_damage) = (p.carrion_sick * (1.0 - fresh), p.carrion_sick_damage);
         let (fight_chance, fight_damage) = (1.0 - (1.0 - p.carrion_fight).powi(rivals as i32), p.carrion_fight_damage);
+        self.reward_food(i, gain);
         if self.rng.f32() < sick_chance {
             self.hurt(i, sick_damage, death::SICK);
         }
@@ -1473,10 +1491,68 @@ impl World {
         }
     }
 
+    /// 学習の段: この tick の判断で使った中間の出力とゆらぎ、行動のあいだに受け取った報酬から、生きている個体が学ぶ
+    fn learn_step(&mut self, order: &[usize], plans: &[Plan]) {
+        if self.params.learning < 0.5 {
+            return;
+        }
+        let mut slot = std::mem::take(&mut self.plan_slot);
+        slot.clear();
+        slot.resize(self.count(), u32::MAX);
+        for (k, &i) in order.iter().enumerate() {
+            slot[i] = k as u32;
+        }
+        let mut states = std::mem::take(&mut self.learn);
+        let update = |(i, l): (usize, &mut Learn)| {
+            let k = slot[i];
+            if k == u32::MAX || !self.alive[i] {
+                return;
+            }
+            let p = &plans[k as usize];
+            l.update(&self.traits[i].learn, &p.hidden, &p.xi);
+        };
+        #[cfg(feature = "parallel")]
+        if self.use_parallel {
+            use rayon::prelude::*;
+            states.par_iter_mut().enumerate().for_each(update);
+            self.learn = states;
+            self.plan_slot = slot;
+            return;
+        }
+        states.iter_mut().enumerate().for_each(update);
+        self.learn = states;
+        self.plan_slot = slot;
+    }
+
+    /// 個体 i が報酬 r（genome::RW_*）を量 amount 受け取る（学習しないときは何もしない）
+    fn reward(&mut self, i: usize, r: usize, amount: f32) {
+        if self.params.learning >= 0.5 {
+            self.learn[i].reward[r] += amount;
+        }
+    }
+
+    /// 個体 i が食べて gain を身につけた（蓄えにはもう足してある）。食べた報酬は 身についた量 × 食べる前の空腹度 ÷ 繁殖に必要な量
+    fn reward_food(&mut self, i: usize, gain: f32) {
+        if self.params.learning >= 0.5 && gain > 0.0 {
+            let hunger = (1.0 - (self.energy[i] - gain) / self.energy_cap(i).max(1e-6)).clamp(0.0, 1.0);
+            let amount = gain * hunger / self.repro_threshold(i).max(1e-6);
+            self.reward(i, genome::RW_ATE, amount);
+        }
+    }
+
+    /// 個体 i がけがで lost を失った。けがの報酬は 失った量 ÷ 繁殖に必要な量（遺伝子の重みは初期値で負）
+    fn reward_hurt(&mut self, i: usize, lost: f32) {
+        if self.params.learning >= 0.5 && lost > 0.0 {
+            let amount = lost / self.repro_threshold(i).max(1e-6);
+            self.reward(i, genome::RW_HURT, amount);
+        }
+    }
+
     /// 個体 i がけがや病気でエネルギー damage を失う。手持ちを超えたら死因 cause で死ぬ（手持ちを使い切って死ぬので、死体は残らない）
     fn hurt(&mut self, i: usize, damage: f32, cause: u8) {
         self.events[i][genome::EV_HURT] += 1.0;
         let lost = damage.min(self.energy[i]);
+        self.reward_hurt(i, lost);
         self.energy[i] -= lost;
         self.ledger.lost_metabolism += lost as f64;
         if self.energy[i] <= 0.0 {
@@ -1663,6 +1739,8 @@ impl World {
             timed!(1, self.move_agent(i, speed));
             timed!(2, self.live(i, speed, wants_child, mate));
         }
+        // 3 段目: 一生のあいだの学習（各個体が自分の学習の状態だけを書き換えるので並列にできる）
+        self.learn_step(&order, &plans);
         self.order = order;
         self.plans = plans;
         #[cfg(feature = "profile")]
@@ -2106,14 +2184,23 @@ impl World {
         }
 
         lap!(2);
-        let out = genome::think(self.genome(i), &input);
+        let (mut out, hidden) = genome::think_hidden(self.genome(i), &input);
+        // 一生のあいだの学習: 学ぶ出力に、学んだずれと、試すゆらぎを足す
+        let mut xi = [0.0; genome::N_LEARNED];
+        if self.params.learning >= 0.5 {
+            xi = learn::noise(self.seed, self.id[i], self.tick, self.traits[i].learn.noise);
+            let offsets = self.learn[i].offsets(&hidden);
+            for (k, &o) in genome::LEARNED.iter().enumerate() {
+                out[o] += offsets[k] + xi[k];
+            }
+        }
         lap!(3);
-        Plan { senses, input, out, call_dir, alone }
+        Plan { senses, input, out, call_dir, alone, hidden, xi }
     }
 
     /// 判断 plan に従って行動する。戻り値は (この tick の移動速度, 繁殖したいか, 繁殖相手)
     fn act(&mut self, i: usize, plan: &Plan) -> (f32, bool, Mate) {
-        let Plan { senses, input, out, call_dir, alone } = *plan;
+        let Plan { senses, input, out, call_dir, alone, .. } = *plan;
         self.alone[i] = alone;
         let t = self.traits[i];
         let (hx, hy) = (self.hx[i], self.hy[i]);
@@ -2465,6 +2552,7 @@ impl World {
         self.energy[i] += gain;
         self.ledger.herb_gain += gain as f64;
         self.life[i].eaten += gain;
+        self.reward_food(i, gain);
         self.ledger.lost_digestion += (take - gain) as f64;
         true
     }
@@ -2523,6 +2611,7 @@ impl World {
             let gain = share.min(room);
             self.energy[k] += gain;
             self.life[k].eaten += gain;
+            self.reward_food(k, gain);
             self.census.carn_size_gain[carn_size_bin(self.traits[k].adult_size)] += gain as f64;
             gained += gain;
         }
@@ -2591,6 +2680,7 @@ impl World {
             self.energy[i] -= damage;
             self.ledger.lost_metabolism += damage as f64;
             self.events[i][genome::EV_HURT] += 1.0;
+            self.reward_hurt(i, damage);
         }
     }
 
@@ -2729,7 +2819,9 @@ impl World {
         // 目と脳の大きさも体に合わせて小さくなるので、維持費は大きさの 0.75 乗に比例する（大きさ 1 のときが基準）
         let eye = p.vision_cost * EYE_REF_RANGE * (0.5 * t.fov * t.vision * t.vision) / EYE_REF_AREA * t.size_pow075;
         // 脳の維持費は、使っている中間ニューロンの数に比例
-        let brain = p.brain_cost * (t.brain.0 + t.brain.1) as f32 * t.size_pow075;
+        // 学習の維持費は学習の速さに比例（脳の維持費に含めて数える）
+        let learn = if p.learning >= 0.5 { p.learn_cost * t.learn.rate / genome::LEARN_RATE_INITIAL } else { 0.0 };
+        let brain = (p.brain_cost * (t.brain.0 + t.brain.1) as f32 + learn) * t.size_pow075;
         // 記憶の維持費は記憶の長さに比例
         let memory = p.memory_cost * t.memory / 1000.0 * t.size_pow075;
         // 移動は大きさの move_size_power 乗（約 0.7 乗。体重あたりは大きいほど割安）と速度の 2 乗に比例する
@@ -2867,6 +2959,7 @@ impl World {
         self.energy[i] = parent;
         self.ledger.lost_birth += (before - parent - given) as f64;
         self.events[i][genome::EV_MATED] += 1.0;
+        self.reward(i, genome::RW_MATED, 1.0);
         // 一度に産む数: 整数部分は必ず、端数は確率で 1 体増やす
         let mean = self.traits[i].litter;
         let litter = mean.floor() as u32 + (self.rng.f32() < mean.fract()) as u32;
@@ -3041,6 +3134,7 @@ impl World {
             self.stamina.swap_remove(i);
             self.hormone.swap_remove(i);
             self.events.swap_remove(i);
+            self.learn.swap_remove(i);
             self.den.swap_remove(i);
             self.den_until.swap_remove(i);
             self.gest_due.swap_remove(i);
@@ -3717,6 +3811,86 @@ pub(crate) mod tests {
         w.build_prey_map();
         let input = w.plan(0).input;
         assert_eq!(&input[genome::IN_HORMONE..genome::IN_HORMONE + 3], &[0.0, 0.5, 0.75]);
+    }
+
+    #[test]
+    fn 学習しない設定ではゆらぎも報酬もなく出力は遺伝子どおり() {
+        let mut w = empty_world();
+        let g = genome::initial(true, 1.0, 1.0, 30.0, 0.0);
+        w.spawn(100.0, 100.0, HERBIVORE, 1.0, 0, &g);
+        w.build_grid();
+        w.build_calls();
+        w.build_prey_map();
+        let plan = w.plan(0);
+        assert_eq!(plan.out, genome::think(&g, &plan.input));
+        assert_eq!(plan.xi, [0.0; genome::N_LEARNED]);
+        w.hurt(0, 0.1, death::INJURED);
+        assert_eq!(w.learn[0].reward, [0.0; genome::N_REWARDS]);
+    }
+
+    #[test]
+    fn 学習するとゆらぎと学んだずれが学ぶ出力にだけ足される() {
+        let mut w = empty_world();
+        w.params.learning = 1.0;
+        let g = genome::initial(true, 1.0, 1.0, 30.0, 0.0);
+        w.spawn(100.0, 100.0, HERBIVORE, 1.0, 0, &g);
+        w.learn[0].drift[0][genome::N_HIDDEN] = 0.7; // 食べる優先度のバイアスのずれ
+        w.build_grid();
+        w.build_calls();
+        w.build_prey_map();
+        let plan = w.plan(0);
+        let base = genome::think(&g, &plan.input);
+        assert!(plan.xi.iter().all(|&x| x != 0.0));
+        assert!((plan.out[genome::OUT_PRI_FOOD] - (base[genome::OUT_PRI_FOOD] + 0.7 + plan.xi[0])).abs() < 1e-5);
+        assert!((plan.out[genome::OUT_FEED] - (base[genome::OUT_FEED] + plan.xi[6])).abs() < 1e-5);
+        assert_eq!(plan.out[genome::OUT_THROTTLE], base[genome::OUT_THROTTLE], "学ばない出力は変わらない");
+        assert_eq!(plan.out[genome::OUT_EAT], base[genome::OUT_EAT]);
+    }
+
+    #[test]
+    fn 報酬は食べた量と空腹度けがと与えた量と身ごもったことから作る() {
+        let mut w = empty_world();
+        w.params.learning = 1.0;
+        let g = genome::initial(true, 1.0, 1.0, 30.0, 0.0);
+        w.spawn(100.0, 100.0, HERBIVORE, 1.0, 0, &g);
+        w.spawn(101.0, 100.0, HERBIVORE, 0.0, 0, &g);
+        let (cap, thr) = (w.energy_cap(0), w.repro_threshold(0));
+        // 食べた: 身についた量 × 食べる前の空腹度 ÷ 繁殖に必要な量
+        w.energy[0] += 0.5;
+        w.reward_food(0, 0.5);
+        let ate = 0.5 * (1.0 - 1.0 / cap) / thr;
+        assert!((w.learn[0].reward[genome::RW_ATE] - ate).abs() < 1e-6);
+        // けが: 失った量 ÷ 繁殖に必要な量
+        w.hurt(0, 0.2, death::INJURED);
+        assert!((w.learn[0].reward[genome::RW_HURT] - 0.2 / thr).abs() < 1e-6);
+        // 与えた: 親は 与えた量 × 子の空腹度、子は受け取った量を食べた報酬として受け取る
+        let (e_parent, e_child) = (w.energy[0], w.energy[1]);
+        assert!(w.feed(0, 1));
+        let given = e_parent - w.energy[0];
+        let got = w.energy[1] - e_child;
+        let child_hunger = 1.0 - e_child / w.energy_cap(1);
+        assert!((w.learn[0].reward[genome::RW_FED] - given * child_hunger / thr).abs() < 1e-6);
+        let child_ate = got * child_hunger / w.repro_threshold(1);
+        assert!((w.learn[1].reward[genome::RW_ATE] - child_ate).abs() < 1e-6);
+    }
+
+    #[test]
+    fn 学習の維持費は速さに比例する() {
+        let cost = |learning: f32, rate: f32| {
+            let mut w = empty_world();
+            w.params.learning = learning;
+            w.params.signal_cost = 0.0;
+            let mut g = genome::initial(true, 1.0, 1.0, 30.0, 0.0);
+            genome::set_learning(&mut g, rate, 0.5);
+            w.spawn(100.0, 100.0, HERBIVORE, 5.0, 0, &g);
+            w.live(0, 0.0, false, Mate::Missing);
+            5.0 - w.energy[0]
+        };
+        let base = cost(0.0, 0.1);
+        assert_eq!(cost(0.0, 1.0), base, "学習しなければ費用はかからない");
+        let p = Params::default();
+        assert!((cost(1.0, 0.1) - base - p.learn_cost).abs() < 1e-6);
+        assert!((cost(1.0, 1.0) - base - 10.0 * p.learn_cost).abs() < 1e-6);
     }
 
     #[test]
@@ -5246,6 +5420,7 @@ pub(crate) mod tests {
         p.herb_initial = 1500.0;
         p.carn_initial = 120.0;
         p.hormones = 1.0;
+        p.learning = 1.0;
         let (mut a, mut b) = (World::new(5, p.clone()), World::new(5, p));
         // 全員がホルモンを出すようにして、濃度の更新と入力も比べる
         for w in [&mut a, &mut b] {
@@ -5263,6 +5438,10 @@ pub(crate) mod tests {
         assert_eq!(a.genomes, b.genomes);
         assert_eq!(a.hormone, b.hormone);
         assert!(a.hormone.iter().any(|h| h.iter().any(|&c| c > 0.0)), "ホルモンが出ている");
+        for (x, y) in a.learn.iter().zip(&b.learn) {
+            assert_eq!((x.drift, x.trace, x.baseline), (y.drift, y.trace, y.baseline), "学習の段も並列と順番で同じ");
+        }
+        assert!(a.learn.iter().any(|l| l.drift_max() > 0.0), "学んでいる");
     }
 
     /// 全個体が、食べると物質 0、天敵が見えると物質 1、けがをすると物質 2 を出すようにする

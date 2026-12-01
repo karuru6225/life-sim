@@ -5,6 +5,7 @@
 //! JS は render_buffer_ptr() などが返すアドレスから、WASM のメモリを TypedArray として直接読む。
 
 pub mod genome;
+pub mod learn;
 mod grid;
 pub mod params;
 pub mod plants;
@@ -18,7 +19,7 @@ use world::history::KIND_LEN;
 use world::{CARNIVORE, HERBIVORE, LINEAGE_STATS, RENDER_STRIDE, SIZE_HIST_BINS, World};
 
 /// inspect() が書き込む配列の要素数。各要素の意味は inspect() のコメントを参照
-const INSPECT_LEN: usize = 66;
+const INSPECT_LEN: usize = 72;
 /// summary() が書き込む配列の要素数。各要素の意味は summary() のコメントを参照
 const SUMMARY_LEN: usize = 31;
 /// history_export() が書き込む記録 1 つの要素数: tick, 区間の長さ, 草食の値, 肉食の値
@@ -458,6 +459,12 @@ pub extern "C" fn inspect() -> *const f64 {
             };
             out[35] = w.vigilance[i] as f64;
             out[65] = w.stamina[i] as f64;
+            // 一生のあいだの学習: 速さ、報酬の重み 4 つ、学んだずれの大きさ
+            out[66] = t.learn.rate as f64;
+            for k in 0..genome::N_REWARDS {
+                out[67 + k] = t.learn.reward_weight[k] as f64;
+            }
+            out[71] = w.learn[i].drift_max() as f64;
             out[36] = w.natal[i] as f64;
             out[37] = w.habitat_fit(i, w.terrain.soil_at(w.xs[i], w.ys[i])) as f64;
             out[38] = w.terrain.temperature_at(w.xs[i], w.ys[i]) as f64;

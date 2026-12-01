@@ -201,6 +201,32 @@ pub const HALF_LIFE_RANGE: (f32, f32) = (10.0, 5000.0);
 pub const HALF_LIFE_INITIAL: f32 = 300.0;
 /// エミッタの遺伝子の上限（できごと 1 回あたりに出す量）
 pub const EMIT_MAX: f32 = 1.0;
+
+// ---- 一生のあいだの学習 ----
+/// 学習で重みが動く出力（6 つの欲求の優先度、「子に与える」「巣を作る」）
+pub const LEARNED: [usize; N_LEARNED] = [OUT_PRI_FOOD, OUT_PRI_MATE, OUT_PRI_FLEE, OUT_PRI_KIN, OUT_PRI_FIGHT, OUT_PRI_FREE, OUT_FEED, OUT_BUILD];
+pub const N_LEARNED: usize = 8;
+/// 学ぶ重みの列の数（中間ニューロン N_HIDDEN 個 ＋ バイアス）
+pub const LEARN_COLS: usize = N_HIDDEN + 1;
+/// 報酬の種類
+pub const RW_ATE: usize = 0;
+pub const RW_HURT: usize = 1;
+pub const RW_FED: usize = 2;
+pub const RW_MATED: usize = 3;
+pub const N_REWARDS: usize = 4;
+/// 学習の遺伝子の範囲
+pub const LEARN_RATE_RANGE: (f32, f32) = (0.0001, 1.0);
+pub const LEARN_NOISE_RANGE: (f32, f32) = (0.01, 2.0);
+pub const TRACE_HALF_LIFE_RANGE: (f32, f32) = (1.0, 500.0);
+pub const DRIFT_HALF_LIFE_RANGE: (f32, f32) = (50.0, 20_000.0);
+pub const REWARD_WEIGHT_RANGE: (f32, f32) = (-4.0, 4.0);
+/// 学習の遺伝子の初期値（速さとゆらぎの大きさは、初期個体を置くときにパラメータで上書きする）
+pub const LEARN_RATE_INITIAL: f32 = 0.1;
+pub const LEARN_NOISE_INITIAL: f32 = 0.5;
+pub const TRACE_HALF_LIFE_INITIAL: f32 = 20.0;
+pub const DRIFT_HALF_LIFE_INITIAL: f32 = 1000.0;
+/// 報酬の重みの初期値（食べた 1、けが −1、与えた 0、身ごもった 0）
+pub const REWARD_WEIGHT_INITIAL: [f32; N_REWARDS] = [1.0, -1.0, 0.0, 0.0];
 /// 「前方が水か」を調べる距離（px）
 pub const WATER_LOOKAHEAD: f32 = 12.0;
 
@@ -287,7 +313,7 @@ pub fn mix_drives(out: &[f32; N_OUT], drives: &[(f32, f32); N_DRIVES]) -> (f32, 
     (f, r)
 }
 
-// 遺伝子の並び: [形質 N_TRAITS][使うかどうか N_HIDDEN][1 層目の重み][2 層目の重み][出力の重み][ホルモン]
+// 遺伝子の並び: [形質 N_TRAITS][使うかどうか N_HIDDEN][1 層目の重み][2 層目の重み][出力の重み][ホルモン][学習]
 /// 中間ニューロンを使うかどうか（正なら使う）。1 層目が 0..H1、2 層目が H1..N_HIDDEN
 const ACT: usize = N_TRAITS;
 /// 1 層目: 1 ニューロンあたり N_IN 個の重み + バイアス
@@ -302,7 +328,51 @@ const W3_ROW: usize = N_HIDDEN + 1;
 /// ホルモン: 1 物質あたり、できごとごとに出す量 N_EVENTS 個 + 半減期
 const HORM: usize = W3 + N_OUT * W3_ROW;
 const HORM_ROW: usize = N_EVENTS + 1;
-pub const GENOME_LEN: usize = HORM + N_HORMONES * HORM_ROW;
+/// 学習: 速さ、ゆらぎの大きさ、トレースの半減期、ずれの半減期、報酬の重み N_REWARDS 個
+const LEARN: usize = HORM + N_HORMONES * HORM_ROW;
+const L_RATE: usize = LEARN;
+const L_NOISE: usize = LEARN + 1;
+const L_TRACE: usize = LEARN + 2;
+const L_DRIFT: usize = LEARN + 3;
+const L_REWARD: usize = LEARN + 4;
+const LEARN_LEN: usize = 4 + N_REWARDS;
+pub const GENOME_LEN: usize = LEARN + LEARN_LEN;
+
+/// 学習の速さとゆらぎの大きさの遺伝子を設定する（初期個体用）
+pub fn set_learning(genome: &mut [f32], rate: f32, noise: f32) {
+    genome[L_RATE] = rate;
+    genome[L_NOISE] = noise;
+}
+
+/// 報酬 r の重みの遺伝子を設定する（テストと初期個体用）
+pub fn set_reward_weight(genome: &mut [f32], r: usize, w: f32) {
+    genome[L_REWARD + r] = w;
+}
+
+/// 学習の形質（遺伝子を範囲内に収めて読み出したもの）
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LearnTraits {
+    /// 学習の速さ
+    pub rate: f32,
+    /// ゆらぎの大きさ（標準偏差）
+    pub noise: f32,
+    /// 適格度のトレースと、学んだずれが 1 tick で残る割合
+    pub trace_keep: f32,
+    pub drift_keep: f32,
+    /// 報酬の種類ごとの重み（RW_*）
+    pub reward_weight: [f32; N_REWARDS],
+}
+
+pub fn learn_traits(genome: &[f32]) -> LearnTraits {
+    let keep = |hl: f32| 0.5f32.powf(1.0 / hl);
+    LearnTraits {
+        rate: genome[L_RATE].clamp(LEARN_RATE_RANGE.0, LEARN_RATE_RANGE.1),
+        noise: genome[L_NOISE].clamp(LEARN_NOISE_RANGE.0, LEARN_NOISE_RANGE.1),
+        trace_keep: keep(genome[L_TRACE].clamp(TRACE_HALF_LIFE_RANGE.0, TRACE_HALF_LIFE_RANGE.1)),
+        drift_keep: keep(genome[L_DRIFT].clamp(DRIFT_HALF_LIFE_RANGE.0, DRIFT_HALF_LIFE_RANGE.1)),
+        reward_weight: std::array::from_fn(|r| genome[L_REWARD + r].clamp(REWARD_WEIGHT_RANGE.0, REWARD_WEIGHT_RANGE.1)),
+    }
+}
 
 /// 物質 s をできごと e 1 回あたりに出す量（0〜EMIT_MAX。負の遺伝子は出さない）
 pub fn emission(genome: &[f32], s: usize, e: usize) -> f32 {
@@ -358,6 +428,13 @@ fn dot(w: &[f32], x: &[f32]) -> f32 {
 
 /// 脳を 1 回動かす。使っている中間ニューロンだけを計算し、その重みだけを読む
 pub fn think(genome: &[f32], input: &[f32; N_IN]) -> [f32; N_OUT] {
+    think_hidden(genome, input).0
+}
+
+/// 脳を 1 回動かし、出力と中間ニューロンの出力（使っていないものは 0。並びは 1 層目 0..H1、2 層目 H1..N_HIDDEN）を返す。
+/// 中間ニューロンの出力は一生のあいだの学習に使う
+pub fn think_hidden(genome: &[f32], input: &[f32; N_IN]) -> ([f32; N_OUT], [f32; N_HIDDEN]) {
+    let mut hidden = [0.0f32; N_HIDDEN];
     // 使っているニューロンの (番号, 出力)。2 層目と出力層は、これだけを読む
     let mut idx = [0usize; N_HIDDEN];
     let mut val = [0.0f32; N_HIDDEN];
@@ -395,7 +472,10 @@ pub fn think(genome: &[f32], input: &[f32; N_IN]) -> [f32; N_OUT] {
         }
         *out = sum;
     }
-    output
+    for k in 0..n {
+        hidden[idx[k]] = val[k];
+    }
+    (output, hidden)
 }
 
 /// 中間ニューロンの出力（表示用）。think() と同じ計算で、使っていないニューロンは 0。並びは 1 層目 0..H1、2 層目 H1..N_HIDDEN
@@ -475,6 +555,8 @@ pub struct Traits {
     pub memory: f32,
     /// ホルモンの物質ごとに、1 tick で残る割合（0.5 ^ (1 / 半減期)）
     pub hormone_keep: [f32; N_HORMONES],
+    /// 一生のあいだの学習
+    pub learn: LearnTraits,
 }
 
 impl Traits {
@@ -518,6 +600,7 @@ pub fn traits(genome: &[f32], max_turn: f32) -> Traits {
         litter: genome[G_LITTER].clamp(LITTER_RANGE.0, LITTER_RANGE.1),
         memory: genome[G_MEMORY].clamp(MEMORY_RANGE.0, MEMORY_RANGE.1),
         hormone_keep: std::array::from_fn(|s| 0.5f32.powf(1.0 / half_life(genome, s))),
+        learn: learn_traits(genome),
     };
     t.fov = genome[G_FOV].clamp(FOV_RANGE.0, FOV_RANGE.1);
     t.fov_cos = (t.fov * 0.5).cos();
@@ -573,6 +656,12 @@ pub fn initial(herbivore: bool, size: f32, max_speed: f32, vision: f32, hue: f32
     for s in 0..N_HORMONES {
         g[HORM + s * HORM_ROW + N_EVENTS] = HALF_LIFE_INITIAL;
     }
+    // 学習: 食べることを快、けがを不快とし、与える・身ごもるは何とも感じない（何を快とするかは進化に任せる）
+    g[L_RATE] = LEARN_RATE_INITIAL;
+    g[L_NOISE] = LEARN_NOISE_INITIAL;
+    g[L_TRACE] = TRACE_HALF_LIFE_INITIAL;
+    g[L_DRIFT] = DRIFT_HALF_LIFE_INITIAL;
+    g[L_REWARD..L_REWARD + N_REWARDS].copy_from_slice(&REWARD_WEIGHT_INITIAL);
 
     // 自由な移動は、ゆるく前へ
     out_bias(&mut g, OUT_DIR_FWD, 0.3);
@@ -971,6 +1060,10 @@ pub fn crossover_with(a: &[f32], b: &[f32], blend: bool, rng: &mut Rng, out: &mu
             child[row.clone()].copy_from_slice(&b[row]);
         }
     }
+    // 学習の遺伝子は、まとめてどちらかの親から受け継ぐ
+    if rng.f32() < 0.5 {
+        child[LEARN..LEARN + LEARN_LEN].copy_from_slice(&b[LEARN..LEARN + LEARN_LEN]);
+    }
 }
 
 /// 変異の設定
@@ -1082,6 +1175,19 @@ pub fn mutate(g: &mut [f32], m: &Mutation, rng: &mut Rng) {
             *hl = (*hl * (1.0 + rng.gaussian() * m.trait_sigma * sc).max(0.1)).clamp(HALF_LIFE_RANGE.0, HALF_LIFE_RANGE.1);
         }
     }
+    // 学習: 速さ・ゆらぎ・半減期は体の形質と同じく比で変わる。報酬の重みは脳の重みと同じく足し引きする
+    for (k, range) in [(L_RATE, LEARN_RATE_RANGE), (L_NOISE, LEARN_NOISE_RANGE), (L_TRACE, TRACE_HALF_LIFE_RANGE), (L_DRIFT, DRIFT_HALF_LIFE_RANGE)] {
+        if rng.f32() < m.trait_rate {
+            let sc = m.scale(rng);
+            g[k] = (g[k] * (1.0 + rng.gaussian() * m.trait_sigma * sc).max(0.1)).clamp(range.0, range.1);
+        }
+    }
+    for r in 0..N_REWARDS {
+        if rng.f32() < m.rate {
+            let sc = m.scale(rng);
+            g[L_REWARD + r] = (g[L_REWARD + r] + rng.gaussian() * m.weight_sigma * sc).clamp(REWARD_WEIGHT_RANGE.0, REWARD_WEIGHT_RANGE.1);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1162,6 +1268,69 @@ mod tests {
         assert!(emits > 120 && emits < 260, "{emits}");
         // 3 個の半減期が 10% で変わる: 1 − 0.9^3 ≒ 27%
         assert!(hl_changed > 200 && hl_changed < 350, "{hl_changed}");
+    }
+
+    #[test]
+    fn 学習の遺伝子は初期値どおりでまとめて受け継ぎ変異する() {
+        let a = initial(true, 1.0, 1.3, 60.0, 0.0);
+        let t = traits(&a, 0.5).learn;
+        assert_eq!((t.rate, t.noise), (LEARN_RATE_INITIAL, LEARN_NOISE_INITIAL));
+        assert_eq!(t.reward_weight, REWARD_WEIGHT_INITIAL);
+        assert!((t.trace_keep.powf(TRACE_HALF_LIFE_INITIAL) - 0.5).abs() < 1e-4);
+        assert!((t.drift_keep.powf(DRIFT_HALF_LIFE_INITIAL) - 0.5).abs() < 1e-3);
+        let mut b = a.clone();
+        set_learning(&mut b, 0.2, 1.0);
+        set_reward_weight(&mut b, RW_FED, 2.0);
+        let mut rng = Rng::new(3);
+        let (mut from_a, mut from_b) = (0, 0);
+        for _ in 0..100 {
+            let mut out = Vec::new();
+            crossover(&a, &b, &mut rng, &mut out);
+            let t = learn_traits(&out);
+            if t.rate == 0.2 {
+                assert_eq!((t.noise, t.reward_weight[RW_FED]), (1.0, 2.0), "片方の親からまとめて受け継ぐ");
+                from_b += 1;
+            } else {
+                assert_eq!((t.noise, t.reward_weight[RW_FED]), (LEARN_NOISE_INITIAL, 0.0));
+                from_a += 1;
+            }
+        }
+        assert!(from_a > 30 && from_b > 30, "{from_a} / {from_b}");
+        // 変異: 速さは比で、報酬の重みは足し引きで変わり、範囲に収まる
+        let m = Mutation { rate: 0.5, trait_rate: 0.5, trait_sigma: 0.5, weight_sigma: 3.0, hue_sigma: 0.0, temp_sigma: 0.5, neuron_flip: 0.0, size_sigma: 0.05, big_chance: 0.0, big_scale: 1.0 };
+        let (mut rate_changed, mut fed_changed) = (0, 0);
+        for _ in 0..200 {
+            let mut g = a.clone();
+            for _ in 0..5 {
+                mutate(&mut g, &m, &mut rng);
+            }
+            let t = learn_traits(&g);
+            assert!(g[L_RATE] >= LEARN_RATE_RANGE.0 && g[L_RATE] <= LEARN_RATE_RANGE.1);
+            assert!(g[L_REWARD + RW_FED].abs() <= REWARD_WEIGHT_RANGE.1);
+            rate_changed += (t.rate != LEARN_RATE_INITIAL) as u32;
+            fed_changed += (t.reward_weight[RW_FED] != 0.0) as u32;
+        }
+        assert!(rate_changed > 150 && fed_changed > 150, "{rate_changed} {fed_changed}");
+        // 遺伝的距離には数えない（交配の可否には使わない）
+        assert_eq!(genetic_distance(&a, &b, 0.05, 0.1, 0.5), 0.0);
+    }
+
+    #[test]
+    fn 中間の出力はthink_hiddenとhidden_valuesで一致する() {
+        let mut rng = Rng::new(9);
+        let mut g = initial(false, 1.0, 1.3, 30.0, 0.3);
+        for v in g[ACT..LEARN].iter_mut() {
+            *v += rng.range(-0.5, 0.5);
+        }
+        let mut x = input();
+        for v in x.iter_mut() {
+            *v = rng.range(-1.0, 1.0);
+        }
+        let (out, hidden) = think_hidden(&g, &x);
+        assert_eq!(out, think(&g, &x));
+        for (a, b) in hidden.iter().zip(hidden_values(&g, &x)) {
+            assert!((a - b).abs() < 1e-6);
+        }
     }
 
     #[test]
