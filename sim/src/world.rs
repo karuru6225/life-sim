@@ -595,7 +595,7 @@ impl World {
             let mut g = genome::initial(kind == HERBIVORE, size, speed, vision, 0.0);
             g[genome::G_FOV] = fov.to_radians();
             g[genome::G_MEMORY] = p.memory_initial;
-            genome::set_learning(&mut g, p.learn_initial_rate, p.learn_initial_noise);
+            genome::set_learning(&mut g, p.learn_initial_rate, p.learn_initial_noise, p.learn_initial_trace);
             g[genome::G_LITTER] = litter;
             genome::add_kin_wiring(&mut g, &mut world.rng);
             if p.memory_wiring != 0.0 {
@@ -3881,7 +3881,7 @@ pub(crate) mod tests {
             w.params.learning = learning;
             w.params.signal_cost = 0.0;
             let mut g = genome::initial(true, 1.0, 1.0, 30.0, 0.0);
-            genome::set_learning(&mut g, rate, 0.5);
+            genome::set_learning(&mut g, rate, 0.5, genome::TRACE_HALF_LIFE_INITIAL);
             w.spawn(100.0, 100.0, HERBIVORE, 5.0, 0, &g);
             w.live(0, 0.0, false, Mate::Missing);
             5.0 - w.energy[0]

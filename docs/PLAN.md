@@ -1708,7 +1708,7 @@ r̄ ← r̄ ＋ (r − r̄) / 200
 - 学習の維持費: learn_cost × 学習の速さ ÷ 0.01 × 大きさの 0.75 乗（初期値の速さで中間ニューロン 1 個分、0.0001）。学ぶ得がなければ遅くなる方へ進化する
 - ゆらぎそのものも費用になる（判断がぶれる）。試す得がなければ小さくなる方へ進化する
 
-**パラメータ**: learning（0 / 1、既定 0）、learn_cost、learn_initial_rate、learn_initial_noise
+**パラメータ**: learning（0 / 1、既定 0）、learn_cost、learn_initial_rate、learn_initial_noise、learn_initial_trace
 
 **観察**
 

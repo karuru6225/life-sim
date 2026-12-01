@@ -217,13 +217,13 @@ pub const N_REWARDS: usize = 4;
 /// 学習の遺伝子の範囲
 pub const LEARN_RATE_RANGE: (f32, f32) = (0.0001, 1.0);
 pub const LEARN_NOISE_RANGE: (f32, f32) = (0.01, 2.0);
-pub const TRACE_HALF_LIFE_RANGE: (f32, f32) = (1.0, 500.0);
+pub const TRACE_HALF_LIFE_RANGE: (f32, f32) = (1.0, 2000.0);
 pub const DRIFT_HALF_LIFE_RANGE: (f32, f32) = (50.0, 20_000.0);
 pub const REWARD_WEIGHT_RANGE: (f32, f32) = (-4.0, 4.0);
-/// 学習の遺伝子の初期値（速さとゆらぎの大きさは、初期個体を置くときにパラメータで上書きする）
+/// 学習の遺伝子の初期値（速さ・ゆらぎの大きさ・トレースの半減期は、初期個体を置くときにパラメータで上書きする）
 pub const LEARN_RATE_INITIAL: f32 = 0.1;
 pub const LEARN_NOISE_INITIAL: f32 = 0.5;
-pub const TRACE_HALF_LIFE_INITIAL: f32 = 20.0;
+pub const TRACE_HALF_LIFE_INITIAL: f32 = 300.0;
 pub const DRIFT_HALF_LIFE_INITIAL: f32 = 1000.0;
 /// 報酬の重みの初期値（食べた 1、けが −1、与えた 0、身ごもった 0）
 pub const REWARD_WEIGHT_INITIAL: [f32; N_REWARDS] = [1.0, -1.0, 0.0, 0.0];
@@ -338,10 +338,11 @@ const L_REWARD: usize = LEARN + 4;
 const LEARN_LEN: usize = 4 + N_REWARDS;
 pub const GENOME_LEN: usize = LEARN + LEARN_LEN;
 
-/// 学習の速さとゆらぎの大きさの遺伝子を設定する（初期個体用）
-pub fn set_learning(genome: &mut [f32], rate: f32, noise: f32) {
+/// 学習の速さ・ゆらぎの大きさ・トレースの半減期の遺伝子を設定する（初期個体用）
+pub fn set_learning(genome: &mut [f32], rate: f32, noise: f32, trace_half_life: f32) {
     genome[L_RATE] = rate;
     genome[L_NOISE] = noise;
+    genome[L_TRACE] = trace_half_life;
 }
 
 /// 報酬 r の重みの遺伝子を設定する（テストと初期個体用）
@@ -1279,7 +1280,7 @@ mod tests {
         assert!((t.trace_keep.powf(TRACE_HALF_LIFE_INITIAL) - 0.5).abs() < 1e-4);
         assert!((t.drift_keep.powf(DRIFT_HALF_LIFE_INITIAL) - 0.5).abs() < 1e-3);
         let mut b = a.clone();
-        set_learning(&mut b, 0.2, 1.0);
+        set_learning(&mut b, 0.2, 1.0, TRACE_HALF_LIFE_INITIAL);
         set_reward_weight(&mut b, RW_FED, 2.0);
         let mut rng = Rng::new(3);
         let (mut from_a, mut from_b) = (0, 0);
