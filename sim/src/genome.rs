@@ -171,7 +171,36 @@ pub const IN_DEN_RIGHT: usize = 64;
 pub const IN_GESTATION: usize = 65;
 /// 狙っている獲物（最寄りの獲物）が警戒の声を出していれば 1、出していなければ 0（肉食。警戒の声を使わない設定では常に 0）
 pub const IN_PREY_CALLING: usize = 66;
-pub const N_IN: usize = 67;
+/// 体内の物質（ホルモン）の濃度 c を c / (1 + c) で 0〜1 に縮めたもの。物質 s は IN_HORMONE + s
+pub const IN_HORMONE: usize = 67;
+pub const N_IN: usize = IN_HORMONE + N_HORMONES;
+
+// ---- ホルモン（体内の物質） ----
+// 物質に決まった意味はない。どのできごとでどの物質をどれだけ出すか（エミッタ）と、どれだけ速く減るか（半減期）が遺伝子で、
+// 濃度は脳の入力になる（どの出力にどう効くかは脳の重みが受け持つ）。直前の入力しか見ない脳に、時間をまたぐ状態を持たせる
+/// 物質の数
+pub const N_HORMONES: usize = 3;
+/// 子を産んだ（1 回につき 1）
+pub const EV_BIRTH: usize = 0;
+/// 交配して身ごもった（1 回につき 1）
+pub const EV_MATED: usize = 1;
+/// けがをした（反撃・争い・死体の奪い合い・病気。1 回につき 1）
+pub const EV_HURT: usize = 2;
+/// 食べた（その tick に食べて身についたエネルギーがあれば 1）
+pub const EV_ATE: usize = 3;
+/// 自分の幼い子が近くにいる（入力「子の近さ」の値。0.5〜1）
+pub const EV_CHILD: usize = 4;
+/// 好みの気温から外れている（入力「好みの気温との差」の絶対値。10 度で 1）
+pub const EV_TEMP: usize = 5;
+/// 天敵が見えている（入力「天敵の近さ」の値。0.5〜1）
+pub const EV_THREAT: usize = 6;
+/// できごとの数
+pub const N_EVENTS: usize = 7;
+/// 半減期（tick）の範囲と初期値
+pub const HALF_LIFE_RANGE: (f32, f32) = (10.0, 5000.0);
+pub const HALF_LIFE_INITIAL: f32 = 300.0;
+/// エミッタの遺伝子の上限（できごと 1 回あたりに出す量）
+pub const EMIT_MAX: f32 = 1.0;
 /// 「前方が水か」を調べる距離（px）
 pub const WATER_LOOKAHEAD: f32 = 12.0;
 
@@ -258,7 +287,7 @@ pub fn mix_drives(out: &[f32; N_OUT], drives: &[(f32, f32); N_DRIVES]) -> (f32, 
     (f, r)
 }
 
-// 遺伝子の並び: [形質 N_TRAITS][使うかどうか N_HIDDEN][1 層目の重み][2 層目の重み][出力の重み]
+// 遺伝子の並び: [形質 N_TRAITS][使うかどうか N_HIDDEN][1 層目の重み][2 層目の重み][出力の重み][ホルモン]
 /// 中間ニューロンを使うかどうか（正なら使う）。1 層目が 0..H1、2 層目が H1..N_HIDDEN
 const ACT: usize = N_TRAITS;
 /// 1 層目: 1 ニューロンあたり N_IN 個の重み + バイアス
@@ -270,7 +299,25 @@ const W2_ROW: usize = H1 + 1;
 /// 出力: 1 出力あたり、1 層目と 2 層目の N_HIDDEN 個の重み + バイアス
 const W3: usize = W2 + H2 * W2_ROW;
 const W3_ROW: usize = N_HIDDEN + 1;
-pub const GENOME_LEN: usize = W3 + N_OUT * W3_ROW;
+/// ホルモン: 1 物質あたり、できごとごとに出す量 N_EVENTS 個 + 半減期
+const HORM: usize = W3 + N_OUT * W3_ROW;
+const HORM_ROW: usize = N_EVENTS + 1;
+pub const GENOME_LEN: usize = HORM + N_HORMONES * HORM_ROW;
+
+/// 物質 s をできごと e 1 回あたりに出す量（0〜EMIT_MAX。負の遺伝子は出さない）
+pub fn emission(genome: &[f32], s: usize, e: usize) -> f32 {
+    genome[HORM + s * HORM_ROW + e].clamp(0.0, EMIT_MAX)
+}
+
+/// 物質 s の半減期（tick）
+pub fn half_life(genome: &[f32], s: usize) -> f32 {
+    genome[HORM + s * HORM_ROW + N_EVENTS].clamp(HALF_LIFE_RANGE.0, HALF_LIFE_RANGE.1)
+}
+
+/// 物質 s をできごと e で出す量の遺伝子を設定する（テストと初期配線用）
+pub fn set_emission(genome: &mut [f32], s: usize, e: usize, amount: f32) {
+    genome[HORM + s * HORM_ROW + e] = amount;
+}
 
 /// 中間ニューロン h（0..N_HIDDEN、H1 以上は 2 層目）を使っているか
 pub fn neuron_active(genome: &[f32], h: usize) -> bool {
@@ -378,7 +425,7 @@ pub fn hidden_values(genome: &[f32], input: &[f32; N_IN]) -> [f32; N_HIDDEN] {
 /// 脳の重みとバイアスをすべて scale 倍する（中間ニューロンを使うかどうかと、体の形質は変えない）。
 /// 初期の脳を、配線の形はそのままに、softsign が飽和しない弱さから始めるため
 pub fn scale_brain(g: &mut [f32], scale: f32) {
-    for w in &mut g[W1..] {
+    for w in &mut g[W1..HORM] {
         *w *= scale;
     }
 }
@@ -386,7 +433,7 @@ pub fn scale_brain(g: &mut [f32], scale: f32) {
 /// 遺伝子のうち脳の部分（表示用）: [中間を使うか N_HIDDEN][1 層目 H1 × (N_IN + 1)][2 層目 H2 × (H1 + 1)][出力 N_OUT × (N_HIDDEN + 1)]。
 /// 各行の最後はバイアス。中間を使うかは正なら使う
 pub fn brain_part(genome: &[f32]) -> &[f32] {
-    &genome[ACT..GENOME_LEN]
+    &genome[ACT..HORM]
 }
 
 /// 体の形質を範囲内に収めて読み出したもの。
@@ -426,6 +473,8 @@ pub struct Traits {
     pub litter: f32,
     /// 記憶の長さ（tick）
     pub memory: f32,
+    /// ホルモンの物質ごとに、1 tick で残る割合（0.5 ^ (1 / 半減期)）
+    pub hormone_keep: [f32; N_HORMONES],
 }
 
 impl Traits {
@@ -468,6 +517,7 @@ pub fn traits(genome: &[f32], max_turn: f32) -> Traits {
         brain: active_neurons(genome),
         litter: genome[G_LITTER].clamp(LITTER_RANGE.0, LITTER_RANGE.1),
         memory: genome[G_MEMORY].clamp(MEMORY_RANGE.0, MEMORY_RANGE.1),
+        hormone_keep: std::array::from_fn(|s| 0.5f32.powf(1.0 / half_life(genome, s))),
     };
     t.fov = genome[G_FOV].clamp(FOV_RANGE.0, FOV_RANGE.1);
     t.fov_cos = (t.fov * 0.5).cos();
@@ -519,6 +569,10 @@ pub fn initial(herbivore: bool, size: f32, max_speed: f32, vision: f32, hue: f32
     g[G_LITTER] = 1.0;
     // 記憶は短めから始める（長くするかどうか、使うかどうかは進化に任せる）
     g[G_MEMORY] = 300.0;
+    // ホルモンは出さない（エミッタは 0。出すかどうか、何をきっかけにするかは進化に任せる）。半減期だけ決めておく
+    for s in 0..N_HORMONES {
+        g[HORM + s * HORM_ROW + N_EVENTS] = HALF_LIFE_INITIAL;
+    }
 
     // 自由な移動は、ゆるく前へ
     out_bias(&mut g, OUT_DIR_FWD, 0.3);
@@ -710,6 +764,9 @@ pub fn add_kin_wiring(g: &mut [f32], rng: &mut Rng) {
         IN_DEN_FWD,
         IN_DEN_RIGHT,
         IN_GESTATION,
+        IN_HORMONE,
+        IN_HORMONE + 1,
+        IN_HORMONE + 2,
     ];
     for h in [6, 7] {
         for &k in &kin_inputs {
@@ -838,6 +895,24 @@ pub fn genetic_distance(a: &[f32], b: &[f32], trait_sigma: f32, weight_sigma: f3
         let k = W3 + o * W3_ROW + N_HIDDEN;
         add(a[k], b[k]);
     }
+    // ホルモン: エミッタは、どちらかが出しているものだけを比べる（使っていないニューロンと同じく、全員 0 のものは数えない）。
+    // 半減期は、どちらかが何かを出している物質だけを比べる
+    for s in 0..N_HORMONES {
+        let row = HORM + s * HORM_ROW;
+        let mut used = false;
+        for e in 0..N_EVENTS {
+            let (x, y) = (emission(a, s, e), emission(b, s, e));
+            if x > 0.0 || y > 0.0 {
+                add(x, y);
+                used = true;
+            }
+        }
+        if used {
+            // add は重みの変異の大きさで割るので、比の差を形質の変異の大きさで割った値になるよう掛けておく
+            let d = (a[row + N_EVENTS].max(1e-3) / b[row + N_EVENTS].max(1e-3)).ln() / trait_sigma;
+            add(d * weight_sigma, 0.0);
+        }
+    }
     (sum / n as f32).sqrt()
 }
 
@@ -886,6 +961,13 @@ pub fn crossover_with(a: &[f32], b: &[f32], blend: bool, rng: &mut Rng, out: &mu
     for o in 0..N_OUT {
         if rng.f32() < 0.5 {
             let row = W3 + o * W3_ROW..W3 + (o + 1) * W3_ROW;
+            child[row.clone()].copy_from_slice(&b[row]);
+        }
+    }
+    // ホルモンは物質ごと（エミッタと半減期のまとまり）に、どちらかの親から受け継ぐ
+    for s in 0..N_HORMONES {
+        if rng.f32() < 0.5 {
+            let row = HORM + s * HORM_ROW..HORM + (s + 1) * HORM_ROW;
             child[row.clone()].copy_from_slice(&b[row]);
         }
     }
@@ -984,6 +1066,22 @@ pub fn mutate(g: &mut [f32], m: &Mutation, rng: &mut Rng) {
             weight(g, row + col);
         }
     }
+    // ホルモン: エミッタは脳の重みと同じ確率・大きさで足し引きする（初期値 0 から、半分の変異で出し始める）。
+    // 半減期は体の形質と同じく比で変わる
+    for s in 0..N_HORMONES {
+        let row = HORM + s * HORM_ROW;
+        for e in 0..N_EVENTS {
+            if rng.f32() < m.rate {
+                let sc = m.scale(rng);
+                g[row + e] += rng.gaussian() * m.weight_sigma * sc;
+            }
+        }
+        if rng.f32() < m.trait_rate {
+            let sc = m.scale(rng);
+            let hl = &mut g[row + N_EVENTS];
+            *hl = (*hl * (1.0 + rng.gaussian() * m.trait_sigma * sc).max(0.1)).clamp(HALF_LIFE_RANGE.0, HALF_LIFE_RANGE.1);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1006,6 +1104,74 @@ mod tests {
         // 天敵が見えたら逃げるのが食べるより優先されるのは同じで、差は小さくなる
         assert!(soft[2] > soft[0], "{soft:?}");
         assert!(soft[2] - soft[0] < strong[2] - strong[0], "{strong:?} {soft:?}");
+    }
+
+    #[test]
+    fn 初期の遺伝子はホルモンを出さない() {
+        let g = initial(true, 1.0, 1.3, 60.0, 0.0);
+        for s in 0..N_HORMONES {
+            assert_eq!(half_life(&g, s), HALF_LIFE_INITIAL);
+            for e in 0..N_EVENTS {
+                assert_eq!(emission(&g, s, e), 0.0);
+            }
+        }
+        let keep = traits(&g, 0.5).hormone_keep[0];
+        assert!((keep.powf(HALF_LIFE_INITIAL) - 0.5).abs() < 1e-4, "半減期で半分になる割合: {keep}");
+    }
+
+    #[test]
+    fn ホルモンは物質ごとにまとめて受け継ぐ() {
+        let a = initial(true, 1.0, 1.3, 60.0, 0.0);
+        let mut b = a.clone();
+        for s in 0..N_HORMONES {
+            set_emission(&mut b, s, EV_ATE, 0.3);
+            set_emission(&mut b, s, EV_BIRTH, 0.6);
+            b[HORM + s * HORM_ROW + N_EVENTS] = 1000.0;
+        }
+        let mut rng = Rng::new(2);
+        let (mut from_b, mut from_a) = (0, 0);
+        for _ in 0..50 {
+            let mut out = Vec::new();
+            crossover(&a, &b, &mut rng, &mut out);
+            for s in 0..N_HORMONES {
+                let row = (emission(&out, s, EV_ATE), emission(&out, s, EV_BIRTH), half_life(&out, s));
+                if row == (0.3, 0.6, 1000.0) {
+                    from_b += 1;
+                } else {
+                    assert_eq!(row, (0.0, 0.0, HALF_LIFE_INITIAL), "片方の親の物質をそのまま受け継ぐ");
+                    from_a += 1;
+                }
+            }
+        }
+        assert!(from_a > 40 && from_b > 40, "どちらの親からも受け継ぐ: {from_a} / {from_b}");
+    }
+
+    #[test]
+    fn 変異でホルモンを出し始めることがある() {
+        let g0 = initial(true, 1.0, 1.3, 60.0, 0.0);
+        let m = Mutation { rate: 0.02, trait_rate: 0.1, trait_sigma: 0.05, weight_sigma: 0.1, hue_sigma: 0.0, temp_sigma: 0.5, neuron_flip: 0.0, size_sigma: 0.05, big_chance: 0.0, big_scale: 1.0 };
+        let mut rng = Rng::new(4);
+        let (mut emits, mut hl_changed) = (0, 0);
+        for _ in 0..1000 {
+            let mut g = g0.clone();
+            mutate(&mut g, &m, &mut rng);
+            emits += (0..N_HORMONES).any(|s| (0..N_EVENTS).any(|e| emission(&g, s, e) > 0.0)) as u32;
+            hl_changed += (0..N_HORMONES).any(|s| half_life(&g, s) != HALF_LIFE_INITIAL) as u32;
+        }
+        // 21 個のエミッタが 2% で変異し、その半分が正になる: 1 − 0.99^21 ≒ 19%
+        assert!(emits > 120 && emits < 260, "{emits}");
+        // 3 個の半減期が 10% で変わる: 1 − 0.9^3 ≒ 27%
+        assert!(hl_changed > 200 && hl_changed < 350, "{hl_changed}");
+    }
+
+    #[test]
+    fn 遺伝的距離は使っていないホルモンを数えない() {
+        let a = initial(true, 1.0, 1.3, 60.0, 0.0);
+        let mut b = a.clone();
+        b[HORM + N_EVENTS] = 2000.0;
+        assert_eq!(genetic_distance(&a, &b, 0.05, 0.1, 0.5), 0.0, "どちらも出していない物質の半減期は比べない");
+        set_emission(&mut b, 0, EV_ATE, 0.3);
+        assert!(genetic_distance(&a, &b, 0.05, 0.1, 0.5) > 0.0);
     }
 
     #[test]

@@ -494,6 +494,10 @@ pub struct World {
     pub vel: Vec<(f32, f32)>,
     /// 体力（0〜1）。巡航の速さを超えて走ると減り、それより遅ければ戻る
     pub stamina: Vec<f32>,
+    /// ホルモン（体内の物質）の濃度
+    pub hormone: Vec<[f32; genome::N_HORMONES]>,
+    /// 前にホルモンを更新してから起きたできごと（genome::EV_* ごとの量。行動のあいだに足し、更新で 0 に戻す）
+    pub events: Vec<[f32; genome::N_EVENTS]>,
     /// 最後に子を産んだ場所と、それを覚えている最後の tick（子が育つまで。0 なら覚えていない）
     pub den: Vec<(f32, f32)>,
     pub den_until: Vec<u64>,
@@ -727,6 +731,8 @@ impl World {
             home: Vec::new(),
             vel: Vec::new(),
             stamina: Vec::new(),
+            hormone: Vec::new(),
+            events: Vec::new(),
             den: Vec::new(),
             den_until: Vec::new(),
             gest_due: Vec::new(),
@@ -840,6 +846,8 @@ impl World {
         self.home.push(NO_HOME);
         self.vel.push((0.0, 0.0));
         self.stamina.push(1.0);
+        self.hormone.push([0.0; genome::N_HORMONES]);
+        self.events.push([0.0; genome::N_EVENTS]);
         self.den.push((0.0, 0.0));
         self.den_until.push(0);
         self.gest_due.push(0);
@@ -1434,8 +1442,40 @@ impl World {
         self.hurt(winner, backlash, cause);
     }
 
+    /// ホルモンを更新する（行動のあと、1 体ずつ自分の値だけを書き換える）。
+    /// 前の更新から足されたできごと（産んだ・交配した・けが）と、この tick の判断の入力から決まるできごと（子が近い・気温・天敵）、
+    /// 食べたか（ate）に応じて、遺伝子のエミッタの量だけ物質を出し、濃度は半減期で減る。出した量に比例してエネルギーを使う
+    fn secrete(&mut self, i: usize, input: &[f32; genome::N_IN], ate: bool) {
+        let mut ev = std::mem::replace(&mut self.events[i], [0.0; genome::N_EVENTS]);
+        if self.params.hormones < 0.5 {
+            return;
+        }
+        ev[genome::EV_ATE] = ate as u8 as f32;
+        ev[genome::EV_CHILD] = input[genome::IN_CHILD_NEAR];
+        ev[genome::EV_TEMP] = input[genome::IN_TEMP_DIFF].abs();
+        ev[genome::EV_THREAT] = input[genome::IN_PRED_NEAR];
+        let g = &self.genomes[i * GENOME_LEN..(i + 1) * GENOME_LEN];
+        let keep = self.traits[i].hormone_keep;
+        let mut emitted = 0.0f32;
+        for s in 0..genome::N_HORMONES {
+            let amount: f32 = (0..genome::N_EVENTS).map(|e| genome::emission(g, s, e) * ev[e]).sum();
+            self.hormone[i][s] = self.hormone[i][s] * keep[s] + amount;
+            emitted += amount;
+        }
+        if emitted > 0.0 {
+            let cost = (self.params.hormone_cost * emitted * self.traits[i].size_pow075).min(self.energy[i]);
+            self.energy[i] -= cost;
+            self.ledger.lost_metabolism += cost as f64;
+            if self.energy[i] <= 0.0 {
+                self.energy[i] = 0.0;
+                self.die(i, death::STARVED);
+            }
+        }
+    }
+
     /// 個体 i がけがや病気でエネルギー damage を失う。手持ちを超えたら死因 cause で死ぬ（手持ちを使い切って死ぬので、死体は残らない）
     fn hurt(&mut self, i: usize, damage: f32, cause: u8) {
+        self.events[i][genome::EV_HURT] += 1.0;
         let lost = damage.min(self.energy[i]);
         self.energy[i] -= lost;
         self.ledger.lost_metabolism += lost as f64;
@@ -1616,6 +1656,10 @@ impl World {
                 ((self.life[i].eaten - eaten) / self.repro_threshold(i)).min(1.0)
             };
             self.remember(i, value);
+            self.secrete(i, &plans[k].input, self.life[i].eaten > eaten);
+            if !self.alive[i] {
+                continue; // ホルモンを出す費用で尽きた
+            }
             timed!(1, self.move_agent(i, speed));
             timed!(2, self.live(i, speed, wants_child, mate));
         }
@@ -2041,6 +2085,9 @@ impl World {
             input[genome::IN_NEST_AWAY] = 1.0;
         }
         input[genome::IN_STAMINA] = self.stamina[i];
+        for (s, &c) in self.hormone[i].iter().enumerate() {
+            input[genome::IN_HORMONE + s] = c / (1.0 + c);
+        }
         input[genome::IN_GROWTH] = self.growth[i];
         input[genome::IN_GESTATION] = self.gest_energy[i] / self.repro_threshold(i);
         if let Some((j, ..)) = senses.child {
@@ -2543,6 +2590,7 @@ impl World {
         } else {
             self.energy[i] -= damage;
             self.ledger.lost_metabolism += damage as f64;
+            self.events[i][genome::EV_HURT] += 1.0;
         }
     }
 
@@ -2818,6 +2866,7 @@ impl World {
         let parent = available - given;
         self.energy[i] = parent;
         self.ledger.lost_birth += (before - parent - given) as f64;
+        self.events[i][genome::EV_MATED] += 1.0;
         // 一度に産む数: 整数部分は必ず、端数は確率で 1 体増やす
         let mean = self.traits[i].litter;
         let litter = mean.floor() as u32 + (self.rng.f32() < mean.fract()) as u32;
@@ -2869,6 +2918,7 @@ impl World {
         let mate_id = self.gest_mate[i];
         let slot = self.gest_slot[i];
         self.children[i] += litter;
+        self.events[i][genome::EV_BIRTH] += 1.0;
 
         let m = Mutation {
             rate: self.params.mutation_rate,
@@ -2989,6 +3039,8 @@ impl World {
             self.home.swap_remove(i);
             self.vel.swap_remove(i);
             self.stamina.swap_remove(i);
+            self.hormone.swap_remove(i);
+            self.events.swap_remove(i);
             self.den.swap_remove(i);
             self.den_until.swap_remove(i);
             self.gest_due.swap_remove(i);
@@ -3328,7 +3380,7 @@ fn pair_hash(a: u32, b: u32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn small_params() -> Params {
@@ -3609,6 +3661,62 @@ mod tests {
         p.carn_initial = 0.0;
         p.sunlight = 0.0;
         World::new(1, p)
+    }
+
+    #[test]
+    fn ホルモンはできごとで出て半減期で減り出した分だけエネルギーを使う() {
+        let mut w = empty_world();
+        w.params.hormones = 1.0;
+        let mut g = genome::initial(true, 1.0, 1.0, 30.0, 0.0);
+        genome::set_emission(&mut g, 0, genome::EV_ATE, 0.5);
+        genome::set_emission(&mut g, 1, genome::EV_HURT, 0.2);
+        w.spawn(100.0, 100.0, HERBIVORE, 5.0, 0, &g);
+        let input = [0.0f32; genome::N_IN];
+        let (e0, lost0) = (w.energy[0], w.ledger.lost_metabolism);
+        w.secrete(0, &input, true);
+        assert!((w.hormone[0][0] - 0.5).abs() < 1e-6, "食べたら物質 0 を 0.5 出す: {:?}", w.hormone[0]);
+        assert_eq!(w.hormone[0][1], 0.0, "けがをしていないので物質 1 は出ない");
+        let cost = w.params.hormone_cost * 0.5;
+        assert!((e0 - w.energy[0] - cost).abs() < 1e-6, "出した量に比例してエネルギーを使う");
+        assert!((w.ledger.lost_metabolism - lost0 - cost as f64).abs() < 1e-9, "使った分は帳簿に熱として記録する");
+        // けがはできごととして溜まり、次の更新で出る
+        w.hurt(0, 0.1, death::INJURED);
+        assert_eq!(w.events[0][genome::EV_HURT], 1.0);
+        w.secrete(0, &input, false);
+        assert!((w.hormone[0][1] - 0.2).abs() < 1e-6);
+        assert_eq!(w.events[0], [0.0; genome::N_EVENTS], "更新したらできごとは 0 に戻る");
+        // 何も起きなければ、半減期で半分になる
+        let before = w.hormone[0][0];
+        for _ in 0..genome::HALF_LIFE_INITIAL as usize {
+            w.secrete(0, &input, false);
+        }
+        assert!((w.hormone[0][0] / before - 0.5).abs() < 1e-3, "半減期で半分: {}", w.hormone[0][0] / before);
+    }
+
+    #[test]
+    fn ホルモンを使わない設定では出さず費用もかからない() {
+        let mut w = empty_world();
+        let mut g = genome::initial(true, 1.0, 1.0, 30.0, 0.0);
+        genome::set_emission(&mut g, 0, genome::EV_ATE, 0.5);
+        w.spawn(100.0, 100.0, HERBIVORE, 5.0, 0, &g);
+        w.hurt(0, 0.1, death::INJURED);
+        let e0 = w.energy[0];
+        w.secrete(0, &[0.0; genome::N_IN], true);
+        assert_eq!(w.hormone[0], [0.0; genome::N_HORMONES]);
+        assert_eq!(w.energy[0], e0);
+        assert_eq!(w.events[0], [0.0; genome::N_EVENTS], "できごとは溜めたままにしない");
+    }
+
+    #[test]
+    fn ホルモンの濃度は脳の入力になる() {
+        let mut w = empty_world();
+        w.spawn(100.0, 100.0, HERBIVORE, 5.0, 0, &genome::initial(true, 1.0, 1.0, 30.0, 0.0));
+        w.hormone[0] = [0.0, 1.0, 3.0];
+        w.build_grid();
+        w.build_calls();
+        w.build_prey_map();
+        let input = w.plan(0).input;
+        assert_eq!(&input[genome::IN_HORMONE..genome::IN_HORMONE + 3], &[0.0, 0.5, 0.75]);
     }
 
     #[test]
@@ -5137,7 +5245,12 @@ mod tests {
         let mut p = small_params();
         p.herb_initial = 1500.0;
         p.carn_initial = 120.0;
+        p.hormones = 1.0;
         let (mut a, mut b) = (World::new(5, p.clone()), World::new(5, p));
+        // 全員がホルモンを出すようにして、濃度の更新と入力も比べる
+        for w in [&mut a, &mut b] {
+            give_hormones(w);
+        }
         a.use_parallel = true; // parallel 機能がなければ順番に計算する（そのときは同じ処理どうしの比較になる）
         b.use_parallel = false;
         for _ in 0..300 {
@@ -5148,6 +5261,18 @@ mod tests {
         assert_eq!(a.xs, b.xs);
         assert_eq!(a.energy, b.energy);
         assert_eq!(a.genomes, b.genomes);
+        assert_eq!(a.hormone, b.hormone);
+        assert!(a.hormone.iter().any(|h| h.iter().any(|&c| c > 0.0)), "ホルモンが出ている");
+    }
+
+    /// 全個体が、食べると物質 0、天敵が見えると物質 1、けがをすると物質 2 を出すようにする
+    pub(crate) fn give_hormones(w: &mut World) {
+        for i in 0..w.count() {
+            let g = &mut w.genomes[i * GENOME_LEN..(i + 1) * GENOME_LEN];
+            genome::set_emission(g, 0, genome::EV_ATE, 0.2);
+            genome::set_emission(g, 1, genome::EV_THREAT, 0.5);
+            genome::set_emission(g, 2, genome::EV_HURT, 1.0);
+        }
     }
 
     #[test]

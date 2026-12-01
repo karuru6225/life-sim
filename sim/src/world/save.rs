@@ -20,9 +20,9 @@ use crate::genome::{H1, H2, N_OUT, N_TRAITS};
 /// ファイルの先頭の印
 const MAGIC: &[u8; 8] = b"LSIMWRLD";
 /// 形式の番号。保存する中身の並びを変えたら上げる
-pub const FORMAT_VERSION: u32 = 12;
-/// 読み込める最も古い形式の番号（形式 8 までは脳に親子と子育ての入力・出力がなく、遺伝子の並びが違うので読めない）
-const OLDEST_FORMAT: u32 = 11;
+pub const FORMAT_VERSION: u32 = 13;
+/// 読み込める最も古い形式の番号（形式 12 まではホルモンがなく、遺伝子の並びが違うので読めない）
+const OLDEST_FORMAT: u32 = 13;
 /// 死因の数（Census の配列の長さ）
 const N_CAUSES: usize = 8;
 
@@ -248,6 +248,12 @@ impl World {
             w.f32(self.vel[i].0);
             w.f32(self.vel[i].1);
             w.f32(self.stamina[i]);
+            for &c in &self.hormone[i] {
+                w.f32(c);
+            }
+            for &e in &self.events[i] {
+                w.f32(e);
+            }
             w.f32(self.den[i].0);
             w.f32(self.den[i].1);
             w.u64(self.den_until[i]);
@@ -392,6 +398,14 @@ impl World {
             let home = r.u32()?;
             let vel = (r.f32()?, r.f32()?);
             let stamina = r.f32()?;
+            let mut hormone = [0.0f32; genome::N_HORMONES];
+            for c in &mut hormone {
+                *c = r.f32()?;
+            }
+            let mut events = [0.0f32; genome::N_EVENTS];
+            for e in &mut events {
+                *e = r.f32()?;
+            }
             let den = (r.f32()?, r.f32()?);
             let den_until = r.u64()?;
             if home != NO_HOME && home as usize >= cells {
@@ -437,6 +451,8 @@ impl World {
             world.home.push(home);
             world.vel.push(vel);
             world.stamina.push(stamina);
+            world.hormone.push(hormone);
+            world.events.push(events);
             world.den.push(den);
             world.den_until.push(den_until);
             world.gest_due.push(gest_due);
@@ -587,7 +603,10 @@ mod tests {
 
     #[test]
     fn 保存して読み込んだ世界は保存しなかった場合と同じ歴史をたどる() {
-        let mut a = World::new(11, params());
+        let mut p = params();
+        p.hormones = 1.0;
+        let mut a = World::new(11, p);
+        crate::world::tests::give_hormones(&mut a);
         for _ in 0..157 {
             a.step();
         }
@@ -610,6 +629,8 @@ mod tests {
         assert_eq!(a.home, b.home);
         assert_eq!(a.vel, b.vel);
         assert_eq!(a.stamina, b.stamina);
+        assert_eq!(a.hormone, b.hormone);
+        assert_eq!(a.events, b.events);
         assert_eq!(a.den, b.den);
         assert_eq!(a.den_until, b.den_until);
         assert_eq!(a.gest_due, b.gest_due);

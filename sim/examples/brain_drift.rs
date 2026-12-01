@@ -25,6 +25,8 @@ const W2: usize = W1 + H1 * W1_ROW;
 const W2_ROW: usize = H1 + 1;
 const W3: usize = W2 + H2 * W2_ROW;
 const W3_ROW: usize = N_HIDDEN + 1;
+/// 脳の重みの終わり（この後ろはホルモンの遺伝子）
+const BRAIN_END: usize = W3 + N_OUT * W3_ROW;
 
 const IN_NAMES: [&str; N_IN] = [
     "エネルギー",
@@ -94,6 +96,9 @@ const IN_NAMES: [&str; N_IN] = [
     "産んだ場所・右",
     "妊娠",
     "獲物が声を出す",
+    "ホルモン 1",
+    "ホルモン 2",
+    "ホルモン 3",
 ];
 
 const OUT_NAMES: [&str; N_OUT] = [
@@ -162,7 +167,7 @@ struct Stats {
 
 fn stats(genomes: &[&[f32]]) -> Stats {
     let n = genomes.len().max(1) as f64;
-    let len = GENOME_LEN - W1;
+    let len = BRAIN_END - W1;
     let mut sum = vec![0.0f64; len];
     let mut sq = vec![0.0f64; len];
     let mut used_sum = vec![0.0f64; len];
@@ -189,7 +194,7 @@ fn stats(genomes: &[&[f32]]) -> Stats {
 }
 
 fn main() {
-    assert_eq!(W3 + N_OUT * W3_ROW, GENOME_LEN, "遺伝子の並びが genome.rs と合わない");
+    assert_eq!(BRAIN_END - N_TRAITS, genome::brain_part(&vec![0.0; GENOME_LEN]).len(), "遺伝子の並びが genome.rs と合わない");
     let mut args = std::env::args().skip(1);
     let path = args.next().expect("保存ファイルを指定する");
     let top: usize = args.next().map(|s| s.parse().expect("件数は整数")).unwrap_or(30);
@@ -248,13 +253,13 @@ fn main() {
             (d.iter().sum::<f64>(), big)
         };
         println!("\n層ごとの平均の変化（|今の平均 − 初期の平均| の合計、そのうち 0.5 を超える重みの数）");
-        for (label, lo, hi) in [("入力 → 1 層目", W1, W2), ("1 層目 → 2 層目", W2, W3), ("中間 → 出力", W3, GENOME_LEN)] {
+        for (label, lo, hi) in [("入力 → 1 層目", W1, W2), ("1 層目 → 2 層目", W2, W3), ("中間 → 出力", W3, BRAIN_END)] {
             let (s, big) = layer(lo, hi);
             println!("  {label:<14} 合計 {s:>7.1}　0.5 超 {big} 本");
         }
 
         // 変化の大きい重み
-        let mut order: Vec<usize> = (0..GENOME_LEN - W1).collect();
+        let mut order: Vec<usize> = (0..BRAIN_END - W1).collect();
         order.sort_by(|&x, &y| (b.mean[y] - a.mean[y]).abs().total_cmp(&(b.mean[x] - a.mean[x]).abs()));
         println!("\n平均の変化が大きい重み（上位 {top}。効いている重みで、使っていないニューロンの分は 0 として平均）");
         println!("  「使う個体で」は、つながるニューロンを使っている個体だけでの今の平均（効いている個体がいなければ -）");

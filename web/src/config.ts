@@ -81,6 +81,8 @@ export const SIM_PARAMS = {
   brain_cost: 0.0001,
   memory_cost: 0.0001,
   memory_initial: 300,
+  hormones: 0,
+  hormone_cost: 0.001,
   memory_wiring: 0,
   nest_build_cost: 0.005,
   nest_material: 0.1,
