@@ -763,6 +763,16 @@ pub fn set_attack_bias(g: &mut [f32], bias: f32) {
     out_bias(g, OUT_ATTACK, bias);
 }
 
+/// 出力 o の基準値に delta を足す（実験用。生まれつきをわざと悪くして、学習や進化で直るかを見る）
+pub fn shift_out_bias(g: &mut [f32], o: usize, delta: f32) {
+    g[W3 + o * W3_ROW + N_HIDDEN] += delta;
+}
+
+/// 出力 o の基準値（観察用）
+pub fn out_bias_of(g: &[f32], o: usize) -> f32 {
+    g[W3 + o * W3_ROW + N_HIDDEN]
+}
+
 /// 出力「巣を作る」の基準値を変える（初期個体用。既定の初期の脳は −1）
 pub fn set_build_bias(g: &mut [f32], bias: f32) {
     out_bias(g, OUT_BUILD, bias);
