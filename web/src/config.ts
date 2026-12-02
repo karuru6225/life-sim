@@ -88,6 +88,7 @@ export const SIM_PARAMS = {
   learn_initial_rate: 0.1,
   learn_initial_noise: 0.5,
   learn_initial_trace: 300,
+  learn_hold: 50,
   memory_wiring: 0,
   nest_build_cost: 0.005,
   nest_material: 0.1,

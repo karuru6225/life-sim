@@ -384,8 +384,7 @@ struct Plan {
     call_dir: (f32, f32),
     /// 更新後の「仲間を最後に見てからの tick 数」（行動の段階で書き込む）
     alone: u16,
-    /// 中間ニューロンの出力と、学ぶ出力に足したゆらぎ（学習の段で使う。学習しないときゆらぎは 0）
-    hidden: [f32; genome::N_HIDDEN],
+    /// 学ぶ出力に足したゆらぎ（学習の段で使う。学習しないときは 0）
     xi: [f32; genome::N_LEARNED],
 }
 
@@ -1509,7 +1508,7 @@ impl World {
                 return;
             }
             let p = &plans[k as usize];
-            l.update(&self.traits[i].learn, &p.hidden, &p.xi);
+            l.update(&self.traits[i].learn, &p.xi);
         };
         #[cfg(feature = "parallel")]
         if self.use_parallel {
@@ -2184,18 +2183,18 @@ impl World {
         }
 
         lap!(2);
-        let (mut out, hidden) = genome::think_hidden(self.genome(i), &input);
+        let mut out = genome::think(self.genome(i), &input);
         // 一生のあいだの学習: 学ぶ出力に、学んだずれと、試すゆらぎを足す
         let mut xi = [0.0; genome::N_LEARNED];
         if self.params.learning >= 0.5 {
-            xi = learn::noise(self.seed, self.id[i], self.tick, self.traits[i].learn.noise);
-            let offsets = self.learn[i].offsets(&hidden);
+            xi = learn::noise(self.seed, self.id[i], self.tick, self.params.learn_hold.max(1.0) as u64, self.traits[i].learn.noise);
+            let offsets = self.learn[i].offsets();
             for (k, &o) in genome::LEARNED.iter().enumerate() {
                 out[o] += offsets[k] + xi[k];
             }
         }
         lap!(3);
-        Plan { senses, input, out, call_dir, alone, hidden, xi }
+        Plan { senses, input, out, call_dir, alone, xi }
     }
 
     /// 判断 plan に従って行動する。戻り値は (この tick の移動速度, 繁殖したいか, 繁殖相手)
@@ -3834,7 +3833,7 @@ pub(crate) mod tests {
         w.params.learning = 1.0;
         let g = genome::initial(true, 1.0, 1.0, 30.0, 0.0);
         w.spawn(100.0, 100.0, HERBIVORE, 1.0, 0, &g);
-        w.learn[0].drift[0][genome::N_HIDDEN] = 0.7; // 食べる優先度のバイアスのずれ
+        w.learn[0].drift[0] = 0.7; // 食べる優先度のバイアスのずれ
         w.build_grid();
         w.build_calls();
         w.build_prey_map();

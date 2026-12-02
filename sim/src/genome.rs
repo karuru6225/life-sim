@@ -206,8 +206,6 @@ pub const EMIT_MAX: f32 = 1.0;
 /// 学習で重みが動く出力（6 つの欲求の優先度、「子に与える」「巣を作る」）
 pub const LEARNED: [usize; N_LEARNED] = [OUT_PRI_FOOD, OUT_PRI_MATE, OUT_PRI_FLEE, OUT_PRI_KIN, OUT_PRI_FIGHT, OUT_PRI_FREE, OUT_FEED, OUT_BUILD];
 pub const N_LEARNED: usize = 8;
-/// 学ぶ重みの列の数（中間ニューロン N_HIDDEN 個 ＋ バイアス）
-pub const LEARN_COLS: usize = N_HIDDEN + 1;
 /// 報酬の種類
 pub const RW_ATE: usize = 0;
 pub const RW_HURT: usize = 1;

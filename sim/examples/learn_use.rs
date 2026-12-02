@@ -73,11 +73,12 @@ fn main() {
             quartiles(drift.clone()),
             stuck * 100.0
         );
-        // 出力ごとの、学んだずれのバイアスの列の平均（向き）
-        print!("  バイアスのずれの平均:");
+        // 出力ごとの、学んだずれの平均と正の個体の割合（向きがそろっているか。ばらばらなら 50% 前後）
+        print!("  ずれの平均 / 正の割合:");
         for (k, (label, _)) in OUTPUTS.iter().enumerate() {
-            let mean = members.iter().map(|&i| w.learn[i].drift[k][genome::N_HIDDEN]).sum::<f32>() / n;
-            print!("  {label} {mean:+.3}");
+            let mean = members.iter().map(|&i| w.learn[i].drift[k]).sum::<f32>() / n;
+            let pos = members.iter().filter(|&&i| w.learn[i].drift[k] > 0.0).count() as f32 / n;
+            print!("  {label} {mean:+.3} / {:.0}%", pos * 100.0);
         }
         println!();
 
@@ -85,8 +86,8 @@ fn main() {
         let mut sums = [0.0f32; N_LEARNED];
         let mut over = [0usize; N_LEARNED];
         for &i in &members {
-            let (without, hidden) = genome::think_hidden(w.genome(i), &inputs[i]);
-            let offsets = w.learn[i].offsets(&hidden);
+            let without = genome::think(w.genome(i), &inputs[i]);
+            let offsets = w.learn[i].offsets();
             let mut with = without;
             for (k, &o) in genome::LEARNED.iter().enumerate() {
                 with[o] += offsets[k];

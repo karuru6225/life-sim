@@ -20,9 +20,9 @@ use crate::genome::{H1, H2, N_OUT, N_TRAITS};
 /// ファイルの先頭の印
 const MAGIC: &[u8; 8] = b"LSIMWRLD";
 /// 形式の番号。保存する中身の並びを変えたら上げる
-pub const FORMAT_VERSION: u32 = 14;
-/// 読み込める最も古い形式の番号（形式 13 までは学習がなく、遺伝子の並びが違うので読めない）
-const OLDEST_FORMAT: u32 = 14;
+pub const FORMAT_VERSION: u32 = 15;
+/// 読み込める最も古い形式の番号（形式 13 までは学習がなく、遺伝子の並びが違う。形式 14 は学んだずれを中間ニューロンごとに持っていた）
+const OLDEST_FORMAT: u32 = 15;
 /// 死因の数（Census の配列の長さ）
 const N_CAUSES: usize = 8;
 
@@ -42,14 +42,15 @@ fn write_genome(w: &mut Writer, g: &[f32]) {
     }
 }
 
-/// 学習の状態: 報酬の基準値、受け取った報酬、学んだずれとトレース（0 が多いので遺伝子と同じ書き方）
+/// 学習の状態: 報酬の基準値、受け取った報酬、学んだずれとトレース
 fn write_learn(w: &mut Writer, l: &Learn) {
     w.f32(l.baseline);
     for &v in &l.reward {
         w.f32(v);
     }
-    let flat: Vec<f32> = l.drift.iter().chain(l.trace.iter()).flatten().copied().collect();
-    write_genome(w, &flat);
+    for &v in l.drift.iter().chain(l.trace.iter()) {
+        w.f32(v);
+    }
 }
 
 fn read_learn(r: &mut Reader) -> Result<Learn, String> {
@@ -57,11 +58,8 @@ fn read_learn(r: &mut Reader) -> Result<Learn, String> {
     for v in &mut l.reward {
         *v = r.f32()?;
     }
-    let cols = genome::LEARN_COLS;
-    let mut flat = vec![0.0f32; 2 * genome::N_LEARNED * cols];
-    read_genome(r, &mut flat)?;
-    for (o, row) in l.drift.iter_mut().chain(l.trace.iter_mut()).enumerate() {
-        row.copy_from_slice(&flat[o * cols..(o + 1) * cols]);
+    for v in l.drift.iter_mut().chain(l.trace.iter_mut()) {
+        *v = r.f32()?;
     }
     Ok(l)
 }
