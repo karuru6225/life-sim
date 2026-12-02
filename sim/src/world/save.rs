@@ -20,9 +20,9 @@ use crate::genome::{H1, H2, N_OUT, N_TRAITS};
 /// ファイルの先頭の印
 const MAGIC: &[u8; 8] = b"LSIMWRLD";
 /// 形式の番号。保存する中身の並びを変えたら上げる
-pub const FORMAT_VERSION: u32 = 15;
-/// 読み込める最も古い形式の番号（形式 13 までは学習がなく、遺伝子の並びが違う。形式 14 は学んだずれを中間ニューロンごとに持っていた）
-const OLDEST_FORMAT: u32 = 15;
+pub const FORMAT_VERSION: u32 = 16;
+/// 読み込める最も古い形式の番号（形式 13 までは学習がなく、遺伝子の並びが違う。形式 14 は学んだずれを中間ニューロンごとに持っていた。形式 15 までは子に与えるしきい値の遺伝子がない）
+const OLDEST_FORMAT: u32 = 16;
 /// 死因の数（Census の配列の長さ）
 const N_CAUSES: usize = 8;
 

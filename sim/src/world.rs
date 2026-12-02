@@ -640,6 +640,10 @@ impl World {
                 g[genome::G_HUE] = world.rng.f32();
                 // 初期個体は、置かれた場所の気候に適応している
                 g[genome::G_TEMP_PREF] = world.terrain.temperature_at(x, y);
+                // 子に与えるしきい値は初期個体ごとにばらつかせる（与える個体と与えない個体の両方を用意する。使わないときは乱数を引かない）
+                if p.feed_trait >= 0.5 {
+                    genome::set_feed_threshold(&mut g, world.rng.range(p.feed_trait_min, p.feed_trait_max.max(p.feed_trait_min)));
+                }
                 // 攻撃する傾向は初期個体ごとにばらつかせる（攻撃する個体がいないと、争いが得か損かを選択が試せない）
                 let bias = p.initial_attack_bias + world.rng.gaussian() * p.initial_attack_spread;
                 genome::set_attack_bias(&mut g, bias);
@@ -2347,8 +2351,14 @@ impl World {
             }
         }
 
-        // 届く距離にいる自分の幼い子に与える（与えた tick は動かず、食べない）
-        if out[genome::OUT_FEED] > 0.0
+        // 届く距離にいる自分の幼い子に与える（与えた tick は動かず、食べない）。
+        // feed_trait のときは、脳の出力ではなく遺伝子のしきい値（蓄え ÷ 上限）で決める
+        let wants_feed = if self.params.feed_trait >= 0.5 {
+            self.energy[i] >= t.feed_threshold * self.energy_cap(i)
+        } else {
+            out[genome::OUT_FEED] > 0.0
+        };
+        if wants_feed
             && let Some((j, _, _, d2)) = senses.child
             && self.alive[j]
         {
@@ -4150,6 +4160,30 @@ pub(crate) mod tests {
         assert!(w.census.feeds[CARNIVORE as usize] > 0);
         let gap = (w.total_energy() - w.ledger.expected_total()).abs();
         assert!(gap < 1e-3, "帳簿が合う（差 {gap}）");
+    }
+
+    #[test]
+    fn feed_traitでは蓄えがしきい値以上の親だけが与える() {
+        // 親の蓄えの上限に対する割合で決まる。脳の出力（初期は与えない）は使わない
+        let run = |threshold: f32| {
+            let mut w = empty_world();
+            w.params.feed_trait = 1.0;
+            let mut g = genome::initial(false, 1.0, 1.8, 48.0, 0.0);
+            genome::set_feed_threshold(&mut g, threshold);
+            w.spawn(100.0, 100.0, CARNIVORE, 16.0, 0, &g);
+            let child = spawn_young(&mut w, 103.0, 100.0, CARNIVORE, 0.2, &g, 0.1);
+            w.parents[child] = [w.id[0], 0];
+            let ratio = w.energy[0] / w.energy_cap(0);
+            let child_id = w.id[child];
+            w.step();
+            (ratio, w.energy[w.index_of(child_id).unwrap()])
+        };
+        let (ratio, fed) = run(0.0);
+        assert!(fed > 0.2, "しきい値 0 なら与える: {fed}");
+        let (_, not_fed) = run(ratio + 0.05);
+        assert!(not_fed <= 0.2, "蓄えがしきい値に届かなければ与えない: {not_fed}");
+        let (_, never) = run(1.2);
+        assert!(never <= 0.2, "しきい値が 1 を超えると与えない: {never}");
     }
 
     #[test]

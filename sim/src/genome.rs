@@ -334,7 +334,18 @@ const L_TRACE: usize = LEARN + 2;
 const L_DRIFT: usize = LEARN + 3;
 const L_REWARD: usize = LEARN + 4;
 const LEARN_LEN: usize = 4 + N_REWARDS;
-pub const GENOME_LEN: usize = LEARN + LEARN_LEN;
+/// 子に与えるしきい値（feed_trait が 1 のときだけ使う）
+const G_FEED: usize = LEARN + LEARN_LEN;
+pub const GENOME_LEN: usize = G_FEED + 1;
+
+/// 子に与えるしきい値の範囲と初期値（蓄え ÷ 蓄えの上限。1 を超えると与えない）
+pub const FEED_THRESHOLD_RANGE: (f32, f32) = (0.0, 1.5);
+pub const FEED_THRESHOLD_INITIAL: f32 = 1.1;
+
+/// 子に与えるしきい値の遺伝子を設定する（初期個体用）
+pub fn set_feed_threshold(genome: &mut [f32], threshold: f32) {
+    genome[G_FEED] = threshold;
+}
 
 /// 学習の速さ・ゆらぎの大きさ・トレースの半減期の遺伝子を設定する（初期個体用）
 pub fn set_learning(genome: &mut [f32], rate: f32, noise: f32, trace_half_life: f32) {
@@ -556,6 +567,8 @@ pub struct Traits {
     pub hormone_keep: [f32; N_HORMONES],
     /// 一生のあいだの学習
     pub learn: LearnTraits,
+    /// 子に与えるしきい値（蓄え ÷ 蓄えの上限がこれ以上なら、そばの自分の幼い子に与える。feed_trait が 1 のとき）
+    pub feed_threshold: f32,
 }
 
 impl Traits {
@@ -600,6 +613,7 @@ pub fn traits(genome: &[f32], max_turn: f32) -> Traits {
         memory: genome[G_MEMORY].clamp(MEMORY_RANGE.0, MEMORY_RANGE.1),
         hormone_keep: std::array::from_fn(|s| 0.5f32.powf(1.0 / half_life(genome, s))),
         learn: learn_traits(genome),
+        feed_threshold: genome[G_FEED].clamp(FEED_THRESHOLD_RANGE.0, FEED_THRESHOLD_RANGE.1),
     };
     t.fov = genome[G_FOV].clamp(FOV_RANGE.0, FOV_RANGE.1);
     t.fov_cos = (t.fov * 0.5).cos();
@@ -661,6 +675,7 @@ pub fn initial(herbivore: bool, size: f32, max_speed: f32, vision: f32, hue: f32
     g[L_TRACE] = TRACE_HALF_LIFE_INITIAL;
     g[L_DRIFT] = DRIFT_HALF_LIFE_INITIAL;
     g[L_REWARD..L_REWARD + N_REWARDS].copy_from_slice(&REWARD_WEIGHT_INITIAL);
+    g[G_FEED] = FEED_THRESHOLD_INITIAL;
 
     // 自由な移動は、ゆるく前へ
     out_bias(&mut g, OUT_DIR_FWD, 0.3);
@@ -1073,6 +1088,9 @@ pub fn crossover_with(a: &[f32], b: &[f32], blend: bool, rng: &mut Rng, out: &mu
     if rng.f32() < 0.5 {
         child[LEARN..LEARN + LEARN_LEN].copy_from_slice(&b[LEARN..LEARN + LEARN_LEN]);
     }
+    if rng.f32() < 0.5 {
+        child[G_FEED] = b[G_FEED];
+    }
 }
 
 /// 変異の設定
@@ -1197,6 +1215,11 @@ pub fn mutate(g: &mut [f32], m: &Mutation, rng: &mut Rng) {
             g[L_REWARD + r] = (g[L_REWARD + r] + rng.gaussian() * m.weight_sigma * sc).clamp(REWARD_WEIGHT_RANGE.0, REWARD_WEIGHT_RANGE.1);
         }
     }
+    // 子に与えるしきい値: 蓄えの割合なので足し引きで変わる（体の形質と同じ確率と大きさ）
+    if rng.f32() < m.trait_rate {
+        let sc = m.scale(rng);
+        g[G_FEED] = (g[G_FEED] + rng.gaussian() * m.trait_sigma * sc).clamp(FEED_THRESHOLD_RANGE.0, FEED_THRESHOLD_RANGE.1);
+    }
 }
 
 #[cfg(test)]
@@ -1316,6 +1339,7 @@ mod tests {
             let t = learn_traits(&g);
             assert!(g[L_RATE] >= LEARN_RATE_RANGE.0 && g[L_RATE] <= LEARN_RATE_RANGE.1);
             assert!(g[L_REWARD + RW_FED].abs() <= REWARD_WEIGHT_RANGE.1);
+            assert!(g[G_FEED] >= FEED_THRESHOLD_RANGE.0 && g[G_FEED] <= FEED_THRESHOLD_RANGE.1);
             rate_changed += (t.rate != LEARN_RATE_INITIAL) as u32;
             fed_changed += (t.reward_weight[RW_FED] != 0.0) as u32;
         }
